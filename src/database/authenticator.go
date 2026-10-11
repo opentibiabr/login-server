@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/opentibiabr/login-server/src/authenticator"
+	"github.com/opentibiabr/login-server/src/configs"
 	"github.com/opentibiabr/login-server/src/logger"
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
@@ -46,6 +47,12 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 // A renewal is honored only for a valid game device while the policy allows devices; it then needs a fresh code,
 // verified like any other, before the device is touched. In every other case it behaves like a plain login.
 func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql.DB, token, trustedDeviceToken string, renew bool, encodedKey string) (SecondFactorVerification, error) {
+	return acc.VerifyLoginSecondFactorWithPolicy(ctx, db, token, trustedDeviceToken, renew, encodedKey, configs.TestGodLoginPolicy{})
+}
+
+// VerifyLoginSecondFactorWithPolicy permits a validated test-only exemption for
+// the exact Canary GOD account type. It never records a TOTP or trusted device.
+func (acc *Account) VerifyLoginSecondFactorWithPolicy(ctx context.Context, db *sql.DB, token, trustedDeviceToken string, renew bool, encodedKey string, policy configs.TestGodLoginPolicy) (SecondFactorVerification, error) {
 	verification := SecondFactorVerification{}
 	if acc == nil || db == nil {
 		return verification, serviceerrors.LoginService(
@@ -53,6 +60,9 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 			"AUTHENTICATOR_DATA_UNAVAILABLE",
 			errors.New("account or database connection is nil"),
 		)
+	}
+	if policy.Enabled() && acc.Type == accountTypeGod {
+		return verification, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()

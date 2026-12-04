@@ -60,6 +60,26 @@ func TestServerConfigKeepsTheLastGoodCopy(t *testing.T) {
 	}
 }
 
+func TestServerConfigLateDistReadDoesNotReplaceConfigLua(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.lua")
+	t.Setenv(EnvServerPathKey, dir)
+	t.Setenv(EnvServerPvpTypeKey, "")
+	require.NoError(t, os.WriteFile(path+".dist", []byte("serverName = \"Dist\"\n"), 0o600))
+	// One login reads the dist copy before config.lua exists, and records it after another login kept config.lua.
+	late, lateErr := readServerConfig(dir)
+	require.NoError(t, lateErr)
+	require.NoError(t, os.WriteFile(path, []byte(goodServerConfig), 0o600))
+	require.NoError(t, ValidateGameServerName(GameServerConfigs{Name: "Canary"}))
+
+	manager, err := keepServerConfig(dir, late, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Canary", manager.GetString("serverName"))
+	require.NoError(t, os.Remove(path))
+	assert.NoError(t, ValidateGameServerName(GameServerConfigs{Name: "Canary"}))
+}
+
 func TestServerConfigAppliesTheNextGoodRead(t *testing.T) {
 	path := readServerWith(t)
 	require.NoError(t, os.Remove(path))

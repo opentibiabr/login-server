@@ -15,7 +15,7 @@ type serverConfigCopy struct {
 }
 
 var (
-	lastGoodServerConfigMu sync.RWMutex
+	lastGoodServerConfigMu sync.Mutex
 	lastGoodServerConfig   = map[string]serverConfigCopy{}
 )
 
@@ -23,11 +23,18 @@ var (
 // once with a serverName, a later failure (file unreadable, gone or being rewritten) is logged and that last good copy
 // is returned instead of stopping every login. Without a good copy the failure is returned.
 func loadServerConfig(serverPath string) (*LuaConfigManager, error) {
-	lastGoodServerConfigMu.RLock()
-	last, found := lastGoodServerConfig[serverPath]
-	lastGoodServerConfigMu.RUnlock()
-
 	current, err := readServerConfig(serverPath)
+	return keepServerConfig(serverPath, current, err)
+}
+
+// keepServerConfig keeps a successful read, or answers with the copy already kept when the read cannot be used. It
+// compares with the copy kept now, not with one taken before the read: logins read concurrently, and a read made before
+// config.lua existed must not replace a config.lua that another login kept meanwhile.
+func keepServerConfig(serverPath string, current serverConfigCopy, err error) (*LuaConfigManager, error) {
+	lastGoodServerConfigMu.Lock()
+	defer lastGoodServerConfigMu.Unlock()
+
+	last, found := lastGoodServerConfig[serverPath]
 	// A config.lua that disappears must not hand the world over to the shipped config.lua.dist.
 	if err == nil && found && current.path != last.path && filepath.Base(last.path) == "config.lua" {
 		err = &ConfigurationError{
@@ -44,9 +51,7 @@ func loadServerConfig(serverPath string) (*LuaConfigManager, error) {
 		return last.manager, nil
 	}
 
-	lastGoodServerConfigMu.Lock()
 	lastGoodServerConfig[serverPath] = current
-	lastGoodServerConfigMu.Unlock()
 
 	return current.manager, nil
 }

@@ -82,30 +82,12 @@ func ValidateGameServerName(gameConfigs GameServerConfigs) error {
 		return nil
 	}
 
-	configPath, err := findServerConfigPath(serverPath)
+	manager, err := loadServerConfig(serverPath)
 	if err != nil {
 		return err
 	}
 
-	manager, err := NewLuaConfigManager(configPath)
-	if err != nil {
-		return &ConfigurationError{
-			Code:    ConfigErrorCodeServerConfigInvalid,
-			Name:    ConfigErrorServerConfigInvalid,
-			Message: fmt.Sprintf("failed to load Canary config from %s", configPath),
-			Cause:   err,
-		}
-	}
-
 	canaryServerName := strings.TrimSpace(manager.GetString("serverName"))
-	if canaryServerName == "" {
-		return &ConfigurationError{
-			Code:    ConfigErrorCodeServerConfigInvalid,
-			Name:    ConfigErrorServerConfigInvalid,
-			Message: fmt.Sprintf("Canary config %s does not define serverName", configPath),
-		}
-	}
-
 	if canaryServerName == strings.TrimSpace(gameConfigs.Name) {
 		return nil
 	}

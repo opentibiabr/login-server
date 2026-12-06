@@ -41,6 +41,28 @@ func parseTrustedProxySet(entries []string) (trustedProxySet, error) {
 	return proxies, nil
 }
 
+// ginTrustedProxies returns the entries as gin must receive them to read them
+// the way parseTrustedProxySet does. gin 1.9.1 gives a bare address the IPv4
+// length when it converts to IPv4, so "::ffff:172.30.0.5" became the IPv6
+// prefix "::/32" and the proxy itself was not trusted. A bare address that
+// converts to IPv4 is passed in IPv4 form; everything else is passed as written.
+func ginTrustedProxies(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, rawEntry := range entries {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" {
+			continue
+		}
+		if ip := net.ParseIP(entry); ip != nil {
+			if ipv4 := ip.To4(); ipv4 != nil {
+				entry = ipv4.String()
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (proxies trustedProxySet) containsRemoteAddress(remoteAddress string) bool {
 	host := remoteAddress
 	if parsedHost, _, err := net.SplitHostPort(remoteAddress); err == nil {

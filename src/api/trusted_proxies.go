@@ -28,7 +28,7 @@ func newRouter(proxies []string) (*gin.Engine, trustedProxySet) {
 	router := gin.New()
 	parsed, err := parseTrustedProxySet(proxies)
 	if err == nil {
-		err = router.SetTrustedProxies(proxies)
+		err = router.SetTrustedProxies(ginTrustedProxies(proxies))
 	}
 	if err != nil {
 		logger.Error(fmt.Errorf("invalid %s (%v): the whole list is ignored, no proxy is trusted and every request is attributed to the TCP peer address", configs.EnvLoginTrustedProxiesKey, err))

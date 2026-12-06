@@ -60,3 +60,23 @@ func TestRejectedTrustedProxiesTrustNoneForIPv6Peers(t *testing.T) {
 	assert.Equal(t, "2001:db8::1", ip)
 	assert.Nil(t, proxies)
 }
+
+// A bare IPv4-mapped IPv6 address must trust that proxy and nothing else. gin
+// 1.9.1 gives a bare entry the IPv4 length when the address converts to IPv4
+// (it appends "/32"), and "::ffff:172.30.0.5/32" parses as the IPv6 prefix
+// "::/32", which holds every IPv4 peer once converted to 16 bytes.
+func TestBareIPv4MappedProxyTrustsOnlyThatProxy(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, peer := range []struct {
+		remoteAddr string
+		want       string
+	}{
+		{"172.30.0.5:5555", "198.51.100.7"},
+		{"203.0.113.9:5555", "203.0.113.9"},
+	} {
+		router, proxies := newRouter([]string{"::ffff:172.30.0.5"})
+		ip := clientIPFor(router, peer.remoteAddr, map[string]string{"X-Forwarded-For": "198.51.100.7"})
+		assert.Equal(t, peer.want, ip, peer.remoteAddr)
+		assert.Equal(t, peer.want != "203.0.113.9", proxies.containsRemoteAddress(peer.remoteAddr), peer.remoteAddr)
+	}
+}

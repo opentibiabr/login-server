@@ -68,12 +68,7 @@ func worldTypeFromServerConfig() string {
 		return ""
 	}
 
-	configPath, err := findServerConfigPath(serverPath)
-	if err != nil {
-		return ""
-	}
-
-	manager, err := NewLuaConfigManager(configPath)
+	manager, err := loadServerConfig(serverPath)
 	if err != nil {
 		return ""
 	}

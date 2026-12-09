@@ -58,6 +58,7 @@ You can also download our docker image and apply the environment variables to yo
 |`SERVER_LOCATION`    | `game server location`               |
 |`SERVER_PVP_TYPE`    | world PvP type in the world list (`pvptype`): a `worldType` name (`retro-pvp`, `pvp`, `no-pvp`, `pvp-enforced`, `retro-pvp-enforced`, `expert-pvp`) or a client code 0 to 4. Unset: `worldType` from the `config.lua` of `SERVER_PATH`; without either, or unknown, open PvP |
 |`SERVER_NAME`        | `game server name; the official client sends this exact value plus newline before the first world-login packet` |
+|`SERVER_PATH`        | game server folder. Logins read its `config.lua` each time (`serverName`, `worldType`). After one good read, a later failure (unreadable, missing or without `serverName`) keeps the last good values and is logged as an error |
 |`SERVER_PORT`        | `game server game port`              |
 |`VOCATIONS`          | `game vocation list csv (a,b,c)`     |
 

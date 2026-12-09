@@ -17,6 +17,7 @@ const EnvLoginGrpcPortKey = "LOGIN_GRPC_PORT"
 const EnvLoginTrustedProxiesKey = "LOGIN_TRUSTED_PROXIES"
 const EnvLoginFreePremiumKey = "LOGIN_FREE_PREMIUM"
 const EnvLoginPasswordRehashKey = "LOGIN_PASSWORD_REHASH"
+const EnvLoginRequireStaffAuthenticatorKey = "LOGIN_REQUIRE_ADMIN_AUTHENTICATOR"
 const EnvLoginPasswordChangeMessageKey = "LOGIN_PASSWORD_CHANGE_MESSAGE"
 const EnvLoginPasswordHashConcurrencyKey = "LOGIN_PASSWORD_HASH_CONCURRENCY"
 
@@ -88,6 +89,15 @@ func GetLoginFreePremium() bool {
 func GetLoginPasswordRehash() bool {
 	enabled, err := strconv.ParseBool(strings.TrimSpace(GetEnvStr(EnvLoginPasswordRehashKey, "")))
 	return err == nil && enabled
+}
+
+// GetLoginRequireStaffAuthenticator reports whether staff accounts (type 4+ or owning a group 4+ character) must enroll
+// an authenticator before logging in (LOGIN_REQUIRE_ADMIN_AUTHENTICATOR). Unset or invalid keeps it required; only an
+// explicit false lets staff accounts without an authenticator log in with the password alone. Accounts that already
+// enrolled an authenticator always need it.
+func GetLoginRequireStaffAuthenticator() bool {
+	required, err := strconv.ParseBool(strings.TrimSpace(GetEnvStr(EnvLoginRequireStaffAuthenticatorKey, "")))
+	return err != nil || required
 }
 
 // GetLoginPasswordHashConcurrency is how many Argon2id computations may run at once

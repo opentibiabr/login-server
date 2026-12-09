@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/opentibiabr/login-server/src/authenticator"
+	"github.com/opentibiabr/login-server/src/configs"
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
 
@@ -52,6 +53,9 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 
 	entry, err := loadAccountAuthenticator(ctx, db, acc.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		if !configs.GetLoginRequireStaffAuthenticator() {
+			return verification, nil
+		}
 		required := acc.IsAdmin()
 		if !required {
 			if required, err = acc.hasStaffCharacter(ctx, db); err != nil {

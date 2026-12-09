@@ -68,6 +68,40 @@ func TestVerifyAuthenticatorRequiresEnrollmentForStaff(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestVerifyAuthenticatorAllowsStaffWithoutEnrollmentWhenRequirementDisabled(t *testing.T) {
+	t.Setenv("LOGIN_REQUIRE_ADMIN_AUTHENTICATOR", "false")
+	db, mock := newAuthenticatorMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).WillReturnError(sql.ErrNoRows)
+
+	err := (&Account{ID: 42, Type: accountTypeGameMaster}).VerifyAuthenticator(context.Background(), db, "", "")
+
+	assert.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestVerifyAuthenticatorKeepsStaffRequirementForInvalidSetting(t *testing.T) {
+	t.Setenv("LOGIN_REQUIRE_ADMIN_AUTHENTICATOR", "talvez")
+	db, mock := newAuthenticatorMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).WillReturnError(sql.ErrNoRows)
+
+	err := (&Account{ID: 42, Type: accountTypeGameMaster}).VerifyAuthenticator(context.Background(), db, "", "")
+
+	assertPublicError(t, err, serviceerrors.CodeStaffAuthenticatorRequired, "STAFF_AUTHENTICATOR_REQUIRED")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestVerifyAuthenticatorRequiresTokenForEnrolledAccountWhenStaffRequirementDisabled(t *testing.T) {
+	t.Setenv("LOGIN_REQUIRE_ADMIN_AUTHENTICATOR", "false")
+	db, mock := newAuthenticatorMock(t)
+	mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).WillReturnRows(
+		sqlmock.NewRows([]string{"secret_encrypted", "last_used_step", "blocked_until"}).AddRow("v1:qualquer", nil, 0))
+
+	err := (&Account{ID: 42, Type: accountTypeGameMaster}).VerifyAuthenticator(context.Background(), db, "", "")
+
+	assertPublicError(t, err, serviceerrors.CodeAuthenticatorRequired, "AUTHENTICATOR_REQUIRED")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestVerifyAuthenticatorRequiresTokenForEnrolledAccount(t *testing.T) {
 	db, mock := newAuthenticatorMock(t)
 	mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).WillReturnRows(authenticatorRow("v1:unused", nil, 0))

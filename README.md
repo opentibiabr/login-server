@@ -53,6 +53,7 @@ You can also download our docker image and apply the environment variables to yo
 |`RATE_LIMITER_BURST` | `rate limiter same request burst`    |
 |`RATE_LIMITER_RATE`  | `rate limit request per sec per user`|
 |`AUTHENTICATOR_ENCRYPTION_KEY`|`base64-encoded 32-byte AES key shared with the account website; required at login-server startup`|
+|`LOGIN_REQUIRE_ADMIN_AUTHENTICATOR`|`unset, empty, true or invalid keeps the authenticator required for staff accounts without one; false lets them log in with the password alone (private test servers only); accounts with an enrolled authenticator always need their code`|
 |`SERVER_IP`          | `game server IP address`             |
 |`SERVER_LOCATION`    | `game server location`               |
 |`SERVER_PVP_TYPE`    | world PvP type in the world list (`pvptype`): a `worldType` name (`retro-pvp`, `pvp`, `no-pvp`, `pvp-enforced`, `retro-pvp-enforced`, `expert-pvp`) or a client code 0 to 4. Unset: `worldType` from the `config.lua` of `SERVER_PATH`; without either, or unknown, open PvP |

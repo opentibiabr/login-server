@@ -47,19 +47,31 @@ func TestLoadEventsScheduleFromJSON(t *testing.T) {
 }
 
 func TestParseDateString(t *testing.T) {
-	ddmmyyyy, err := time.ParseInLocation("2/1/2006", "03/04/2024", time.Local)
-	assert.NoError(t, err)
+	day := func(year int, month time.Month, d int) int {
+		return int(time.Date(year, month, d, 0, 0, 0, 0, time.Local).Unix())
+	}
 
-	yyyymmdd, err := time.ParseInLocation("2006-01-02", "2024-04-03", time.Local)
-	assert.NoError(t, err)
-
-	mmddyyyy, err := time.ParseInLocation("1/2/2006", "11/17/2024", time.Local)
-	assert.NoError(t, err)
-
-	assert.Equal(t, int(ddmmyyyy.Unix()), parseDateString("03/04/2024"))
-	assert.Equal(t, int(yyyymmdd.Unix()), parseDateString("2024-04-03"))
-	assert.Equal(t, int(mmddyyyy.Unix()), parseDateString("11/17/2024"))
+	// A slash date is month first, as the game server reads it.
+	assert.Equal(t, day(2026, time.December, 11), parseDateString("12/11/2026"))
+	assert.Equal(t, day(2026, time.December, 13), parseDateString("12/13/2026"))
+	assert.Equal(t, day(2024, time.March, 4), parseDateString("03/04/2024"))
+	assert.Equal(t, day(2024, time.November, 17), parseDateString("11/17/2024"))
+	assert.Equal(t, day(2026, time.December, 8), parseDateString("12/8/2026"))
+	// Day first only when month first is not a date.
+	assert.Equal(t, day(2026, time.December, 13), parseDateString("13/12/2026"))
+	assert.Equal(t, day(2024, time.April, 3), parseDateString("2024-04-03"))
 	assert.Equal(t, 0, parseDateString("31/31/2024"))
+	assert.Equal(t, 0, parseDateString("012/11/2026"))
+}
+
+func TestProcessEventsMatchesTheGameWindow(t *testing.T) {
+	// An event from the server save of 11/12 to the server save of 13/12, written as the game reads it.
+	events := &jsonEvents{}
+	events.Events = append(events.Events, jsonEvent{Name: "Double Experience", StartDate: "12/11/2026", EndDate: "12/13/2026"})
+	payload := processEvents(events)
+	require.Len(t, payload, 1)
+	assert.Equal(t, int(time.Date(2026, time.December, 11, 0, 0, 0, 0, time.Local).Unix()), payload[0]["startdate"])
+	assert.Equal(t, int(time.Date(2026, time.December, 13, 0, 0, 0, 0, time.Local).Unix()), payload[0]["enddate"])
 }
 
 func TestToInt(t *testing.T) {

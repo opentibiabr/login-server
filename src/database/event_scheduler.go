@@ -67,13 +67,16 @@ func loadEventsSchedule(filePath string) (*jsonEvents, error) {
 	return &events, nil
 }
 
+// parseDateString reads an event date of events.json. Canary reads a slash date as MM/DD/YYYY
+// (src/game/scheduling/events_scheduler.cpp), so the calendar tries month first, like the game, and
+// falls back to DD/MM/YYYY only for a date that is not valid as month first (such as 13/12/2026).
 func parseDateString(dateStr string) int {
 	layouts := []string{
 		"2006-01-02",
-		"02/01/2006",
-		"2/1/2006",
 		"01/02/2006",
 		"1/2/2006",
+		"02/01/2006",
+		"2/1/2006",
 	}
 
 	var t time.Time

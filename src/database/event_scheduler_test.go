@@ -61,7 +61,24 @@ func TestParseDateString(t *testing.T) {
 	assert.Equal(t, day(2026, time.December, 13), parseDateString("13/12/2026"))
 	assert.Equal(t, day(2024, time.April, 3), parseDateString("2024-04-03"))
 	assert.Equal(t, 0, parseDateString("31/31/2024"))
-	assert.Equal(t, 0, parseDateString("012/11/2026"))
+	// Leading zeros are read like the game server's sscanf("%d/%d/%d") does.
+	assert.Equal(t, day(2026, time.December, 11), parseDateString("012/11/2026"))
+	assert.Equal(t, day(2026, time.December, 11), parseDateString("12/011/2026"))
+	// Values time.Date would roll over are refused, in both orders.
+	assert.Equal(t, 0, parseDateString("02/30/2026"))
+	assert.Equal(t, 0, parseDateString("30/02/2026"))
+	assert.Equal(t, 0, parseDateString("12/-1/2026"))
+	assert.Equal(t, 0, parseDateString("12/11"))
+	assert.Equal(t, 0, parseDateString(""))
+}
+
+func TestParseDateStringReportsABadDateOnce(t *testing.T) {
+	const bad = "not-a-date-report-once"
+	unreadableDates.Delete(bad)
+	assert.Equal(t, 0, parseDateString(bad))
+	_, reported := unreadableDates.Load(bad)
+	assert.True(t, reported)
+	assert.Equal(t, 0, parseDateString(bad))
 }
 
 func TestProcessEventsMatchesTheGameWindow(t *testing.T) {

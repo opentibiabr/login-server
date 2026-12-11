@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -67,29 +69,68 @@ func loadEventsSchedule(filePath string) (*jsonEvents, error) {
 	return &events, nil
 }
 
-// parseDateString reads an event date of events.json. Canary reads a slash date as MM/DD/YYYY
-// (src/game/scheduling/events_scheduler.cpp), so the calendar tries month first, like the game, and
-// falls back to DD/MM/YYYY only for a date that is not valid as month first (such as 13/12/2026).
+// parseDateString reads an event date of events.json. Canary reads a slash date with
+// sscanf("%d/%d/%d") as MM/DD/YYYY (src/game/scheduling/events_scheduler.cpp), so leading zeros
+// such as "012/11/2026" are accepted there too. The calendar reads the numbers the same way, month
+// first, and falls back to DD/MM/YYYY only for a date that is not valid as month first (such as
+// 13/12/2026). A date that cannot be read is logged once per value, not on every login.
 func parseDateString(dateStr string) int {
-	layouts := []string{
-		"2006-01-02",
-		"01/02/2006",
-		"1/2/2006",
-		"02/01/2006",
-		"2/1/2006",
+	if t, err := time.ParseInLocation("2006-01-02", dateStr, time.Local); err == nil {
+		return int(t.Unix())
 	}
 
-	var t time.Time
-	var err error
-	for _, layout := range layouts {
-		t, err = time.ParseInLocation(layout, dateStr, time.Local)
-		if err == nil {
-			return int(t.Unix())
-		}
+	if t, ok := parseSlashDate(dateStr); ok {
+		return int(t.Unix())
 	}
 
-	logger.Error(fmt.Errorf("failed to parse date %q: %w", dateStr, err))
+	if _, reported := unreadableDates.LoadOrStore(dateStr, struct{}{}); !reported {
+		logger.Error(fmt.Errorf("failed to parse date %q: expected MM/DD/YYYY (as the game server) or YYYY-MM-DD", dateStr))
+	}
 	return 0
+}
+
+// unreadableDates holds the dates already reported, so a bad events.json does not log on every request.
+var unreadableDates sync.Map
+
+func parseSlashDate(dateStr string) (time.Time, bool) {
+	parts := strings.Split(strings.TrimSpace(dateStr), "/")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+
+	var numbers [3]int
+	for i, part := range parts {
+		if part == "" {
+			return time.Time{}, false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return time.Time{}, false
+			}
+		}
+		value, err := strconv.Atoi(part)
+		if err != nil {
+			return time.Time{}, false
+		}
+		numbers[i] = value
+	}
+
+	if t, ok := calendarDate(numbers[2], numbers[0], numbers[1]); ok {
+		return t, true
+	}
+	return calendarDate(numbers[2], numbers[1], numbers[0])
+}
+
+// calendarDate refuses values time.Date would roll over, such as month 13 or 31 February.
+func calendarDate(year, month, day int) (time.Time, bool) {
+	if month < 1 || month > 12 || day < 1 || day > 31 {
+		return time.Time{}, false
+	}
+	t := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.Local)
+	if t.Year() != year || int(t.Month()) != month || t.Day() != day {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 func toInt(value interface{}) int {

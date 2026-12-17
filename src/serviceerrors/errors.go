@@ -52,7 +52,10 @@ type PublicError struct {
 	Name    string
 	Message string
 	Hint    string
-	Cause   error
+	// Notice is optional plain-text advice the client may show next to the error. It carries no
+	// internal detail and is set only on an authenticator challenge.
+	Notice string
+	Cause  error
 }
 
 func New(code int, name string, message string, cause error) *PublicError {
@@ -71,6 +74,17 @@ func WithHint(err *PublicError, hint string) *PublicError {
 
 	copied := *err
 	copied.Hint = hint
+	return &copied
+}
+
+// WithNotice returns a copy of err that carries a notice for the client.
+func WithNotice(err *PublicError, notice string) *PublicError {
+	if err == nil || notice == "" {
+		return err
+	}
+
+	copied := *err
+	copied.Notice = notice
 	return &copied
 }
 

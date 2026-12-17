@@ -5,6 +5,7 @@ package grpc.login_server;
 message Error {
     uint32 code = 1;
     string message = 2;
+    string authenticator_notice = 3;
 }
 
 message LoginRequest {
@@ -15,6 +16,7 @@ message LoginRequest {
     string trusted_device_token = 5;
     bool trust_device = 6;
     string device_name = 7;
+    bool renew_trusted_device = 8;
 }
 
 message LoginResponse {
@@ -23,6 +25,7 @@ message LoginResponse {
     Error error = 3;
     string trusted_device_token = 4;
     uint64 trusted_device_expires_at = 5;
+    bool trusted_device_renewal = 6;
 }
 
 message PlayData {

@@ -39,7 +39,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}
 
-	verification, err := acc.VerifyLoginSecondFactor(ctx, ls.DB, in.Token, in.TrustedDeviceToken, ls.AuthenticatorEncryptionKey)
+	verification, err := acc.VerifyLoginSecondFactorRenewing(ctx, ls.DB, in.Token, in.TrustedDeviceToken, in.RenewTrustedDevice, ls.AuthenticatorEncryptionKey)
 	if err != nil {
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}
@@ -53,7 +53,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		}
 	}
 	characters = append(characters, spyTargets...)
-	if in.TrustDevice && verification.VerifiedWithAuthenticator {
+	if in.TrustDevice && verification.VerifiedWithAuthenticator && verification.TrustedDeviceToken == "" {
 		trustedToken, expiresAt, issueErr := acc.IssueTrustedDevice(ctx, ls.DB, in.DeviceName)
 		if issueErr != nil {
 			logger.Error(fmt.Errorf("trusted device issue failed: %w", issueErr))
@@ -81,6 +81,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		Session:                acc.GetGrpcSession(sessionKey, configs.GetLoginFreePremium()),
 		TrustedDeviceToken:     verification.TrustedDeviceToken,
 		TrustedDeviceExpiresAt: verification.TrustedDeviceExpiresAt,
+		TrustedDeviceRenewal:   verification.TrustedDeviceToken != "",
 	}
 
 	logger.WithFields(logrus.Fields{
@@ -110,10 +111,19 @@ func buildLoginErrorResponse(err error, includeAdminHint bool) *login_proto_mess
 
 	return &login_proto_messages.LoginResponse{
 		Error: &login_proto_messages.Error{
-			Code:    uint32(publicErr.Code),
-			Message: serviceerrors.MessageWithHint(publicErr),
+			Code:                uint32(publicErr.Code),
+			Message:             serviceerrors.MessageWithHint(publicErr),
+			AuthenticatorNotice: authenticatorNotice(publicErr),
 		},
 	}
+}
+
+// authenticatorNotice passes the notice of an authenticator challenge on; no other error carries one.
+func authenticatorNotice(publicErr *serviceerrors.PublicError) string {
+	if publicErr.Code != serviceerrors.CodeAuthenticatorRequired {
+		return ""
+	}
+	return publicErr.Notice
 }
 
 func buildConfigurationErrorResponse(configErr *configs.ConfigurationError, includeAdminHint bool) *login_proto_messages.LoginResponse {

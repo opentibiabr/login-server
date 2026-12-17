@@ -20,6 +20,9 @@ const (
 	trustedDeviceDuration   = 30 * 24 * time.Hour
 	trustedDeviceMaxCount   = 10
 	trustedDeviceNameLength = 80
+
+	// Accounts that never saved a device policy keep remembered devices open.
+	defaultGameDeviceMode = "open"
 )
 
 var trustedDeviceNow = time.Now
@@ -35,9 +38,33 @@ func lockGameDevicePolicy(ctx context.Context, tx *sql.Tx, accountID uint32) (st
 	var mode string
 	err := tx.QueryRowContext(ctx, `SELECT game_mode FROM account_device_policies WHERE account_id = ?`, accountID).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "open", nil
+		return defaultGameDeviceMode, nil
 	}
 	return mode, err
+}
+
+// GameDeviceEnrollmentAllowed reports whether a second-factor login of this
+// account may enroll a remembered game device, so the client can hide an option
+// that the owner locked or disabled. It authenticates the submitted credentials
+// again and answers only for a caller that already proved the password. The
+// read takes no lock: it is advice for the interface, and enrollment itself
+// still decides under the account lock.
+func (acc *Account) GameDeviceEnrollmentAllowed(ctx context.Context, db *sql.DB) (bool, error) {
+	if acc == nil || db == nil {
+		return false, errors.New("account or database connection is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := acc.Authenticate(ctx, db, nil); err != nil {
+		return false, err
+	}
+	mode := defaultGameDeviceMode
+	err := db.QueryRowContext(ctx, `SELECT game_mode FROM account_device_policies WHERE account_id = ?`, acc.ID).Scan(&mode)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	return mode == "open", nil
 }
 
 func (acc *Account) RotateTrustedDevice(ctx context.Context, db *sql.DB, token string) (string, uint64, bool, error) {
@@ -226,4 +253,92 @@ func normalizeTrustedDeviceName(name string) string {
 	}
 	runes := []rune(name)
 	return string(runes[:trustedDeviceNameLength])
+}
+
+// trustedDeviceRenewable reports whether token names an unexpired game device of the account while the game policy
+// still allows remembered devices (open or locked). It changes nothing, so a renewal request whose code then fails
+// leaves the device and its token exactly as they were.
+func (acc *Account) trustedDeviceRenewable(ctx context.Context, db *sql.DB, token string) (bool, error) {
+	if acc == nil || db == nil || token == "" {
+		return false, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != trustedDeviceTokenBytes {
+		return false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mode := defaultGameDeviceMode
+	err = db.QueryRowContext(ctx, `SELECT game_mode FROM account_device_policies WHERE account_id = ?`, acc.ID).Scan(&mode)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if mode != "open" && mode != "locked" {
+		return false, nil
+	}
+	tokenHash := sha256.Sum256(raw)
+	var found int
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM account_trusted_devices
+		WHERE account_id = ? AND purpose = 'game' AND token_hash = ? AND expires_at > ?`,
+		acc.ID, tokenHash[:], trustedDeviceNow().Unix()).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// renewTrustedDevice gives the device named by token a new token and a new expiry, which is exactly one full
+// duration from now and never more. It updates the same row, so a renewal never adds a device, and it runs under
+// the same account lock as enrollment, so a policy that disables or removes devices in the meantime wins. The caller
+// has already verified a fresh authenticator code. It reports false when the device is no longer renewable.
+func (acc *Account) renewTrustedDevice(ctx context.Context, db *sql.DB, token string) (string, uint64, bool, error) {
+	if acc == nil || db == nil || token == "" {
+		return "", 0, false, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != trustedDeviceTokenBytes {
+		return "", 0, false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	mode, err := lockGameDevicePolicy(ctx, tx, acc.ID)
+	if err != nil {
+		return "", 0, false, err
+	}
+	if mode != "open" && mode != "locked" {
+		return "", 0, false, nil
+	}
+
+	replacement, replacementHash, err := newTrustedDeviceToken()
+	if err != nil {
+		return "", 0, false, err
+	}
+	tokenHash := sha256.Sum256(raw)
+	now := trustedDeviceNow().Unix()
+	expiresAt := now + int64(trustedDeviceDuration/time.Second)
+	result, err := tx.ExecContext(ctx, `UPDATE account_trusted_devices
+		SET token_hash = ?, last_used_at = ?, expires_at = ?
+		WHERE account_id = ? AND purpose = 'game' AND token_hash = ? AND expires_at > ?`,
+		replacementHash[:], now, expiresAt, acc.ID, tokenHash[:], now)
+	if err != nil {
+		return "", 0, false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return "", 0, false, err
+	}
+	if affected != 1 {
+		return "", 0, false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return "", 0, false, err
+	}
+	return replacement, uint64(expiresAt), true, nil
 }

@@ -103,11 +103,13 @@ func (_api *Api) login(c *gin.Context) {
 		trustedDeviceToken := ""
 		trustDevice := false
 		deviceName := ""
+		renewTrustedDevice := false
 		secureLoginRequest := _api.isSecureLoginRequest(c)
 		if secureLoginRequest {
 			trustedDeviceToken = payload.TrustedDeviceToken
 			trustDevice = payload.TrustDevice
 			deviceName = payload.DeviceName
+			renewTrustedDevice = payload.RenewTrustedDevice
 		}
 
 		res, err := grpcClient.Login(
@@ -119,6 +121,7 @@ func (_api *Api) login(c *gin.Context) {
 				TrustedDeviceToken: trustedDeviceToken,
 				TrustDevice:        trustDevice,
 				DeviceName:         deviceName,
+				RenewTrustedDevice: renewTrustedDevice,
 			},
 		)
 
@@ -132,7 +135,11 @@ func (_api *Api) login(c *gin.Context) {
 		}
 
 		if res.GetError() != nil {
-			c.JSON(http.StatusOK, buildErrorPayloadFromMessage(res))
+			errorPayload := buildErrorPayloadFromMessage(res)
+			if res.GetError().GetCode() == uint32(serviceerrors.CodeAuthenticatorRequired) {
+				errorPayload.TrustDeviceAllowed = _api.trustDeviceAllowed(c.Request.Context(), payload, secureLoginRequest)
+			}
+			c.JSON(http.StatusOK, errorPayload)
 			return
 		}
 
@@ -140,6 +147,7 @@ func (_api *Api) login(c *gin.Context) {
 		if !secureLoginRequest {
 			response.TrustedDeviceToken = ""
 			response.TrustedDeviceExpiresAt = 0
+			response.TrustedDeviceRenewal = false
 		}
 		c.JSON(http.StatusOK, response)
 	default:
@@ -149,6 +157,26 @@ func (_api *Api) login(c *gin.Context) {
 			fmt.Errorf("unsupported login request type %q", payload.Type),
 		))
 	}
+}
+
+// trustDeviceAllowed answers an authenticator challenge with whether this login
+// could remember the device. A plain HTTP request never can, because the
+// credentials are dropped before the login service. An unknown answer (no
+// database, or the lookup failed) returns nil and is left out of the response.
+func (api *Api) trustDeviceAllowed(ctx context.Context, payload models.RequestPayload, secureLoginRequest bool) *bool {
+	allowed := false
+	if secureLoginRequest {
+		if api == nil || api.DB == nil {
+			return nil
+		}
+		account := database.Account{Email: payload.Email, Password: payload.Password}
+		var err error
+		allowed, err = account.GameDeviceEnrollmentAllowed(ctx, api.DB)
+		if err != nil {
+			return nil
+		}
+	}
+	return &allowed
 }
 
 func (api *Api) hasIncompatibleAuthType() bool {
@@ -187,13 +215,15 @@ func buildPayloadFromMessage(msg *login_proto_messages.LoginResponse, request mo
 		Session:                models.LoadSessionFromMessage(msg.GetSession()),
 		TrustedDeviceToken:     msg.GetTrustedDeviceToken(),
 		TrustedDeviceExpiresAt: msg.GetTrustedDeviceExpiresAt(),
+		TrustedDeviceRenewal:   msg.GetTrustedDeviceRenewal() && msg.GetTrustedDeviceToken() != "",
 	}
 }
 
 func buildErrorPayloadFromMessage(msg *login_proto_messages.LoginResponse) models.LoginErrorPayload {
 	return models.LoginErrorPayload{
-		ErrorCode:    int(msg.Error.Code),
-		ErrorMessage: msg.Error.Message,
+		ErrorCode:           int(msg.Error.Code),
+		ErrorMessage:        msg.Error.Message,
+		AuthenticatorNotice: msg.Error.GetAuthenticatorNotice(),
 	}
 }
 

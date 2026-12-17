@@ -127,6 +127,7 @@ func assertSpyNormalSession(t *testing.T, response *login_proto_messages.LoginRe
 	assert.NotContains(t, key, "\n")
 	assert.NotEqual(t, "", response.GetTrustedDeviceToken())
 	assert.Equal(t, spyFixtureTrustedExpiry, response.GetTrustedDeviceExpiresAt())
+	assert.True(t, response.GetTrustedDeviceRenewal())
 	trustedRaw, err := base64.RawURLEncoding.DecodeString(response.GetTrustedDeviceToken())
 	require.NoError(t, err)
 	assert.Len(t, trustedRaw, 32)

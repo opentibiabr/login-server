@@ -209,17 +209,63 @@ func TestRenewalWithWrongCodeCountsTheFailureAndKeepsTheDeviceToken(t *testing.T
 	f.assertOnlyDeviceTransactionUnmet(t)
 }
 
-func TestRenewalWithoutCodeAsksForOneAndKeepsTheDeviceToken(t *testing.T) {
-	f := newRenewalFixture(t)
-	f.expectAuthenticator(nil)
-	f.expectRenewableLookup("locked", true)
-	f.expectNothingMore()
+func (f *renewalFixture) expectPlainRotation(mode string) {
+	expectGameDevicePolicy(f.mock, mode, nil)
+	f.mock.ExpectQuery(regexp.QuoteMeta(gameDeviceSelect)).
+		WithArgs(uint32(42), f.tokenHash[:], f.now.Unix()).
+		WillReturnRows(sqlmock.NewRows([]string{"expires_at"}).AddRow(uint64(f.now.Unix() + 100)))
+	f.mock.ExpectExec(regexp.QuoteMeta(gameDeviceUpdate)).
+		WithArgs(sqlmock.AnyArg(), f.now.Unix(), uint32(42), f.tokenHash[:], f.now.Unix()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	f.mock.ExpectCommit()
+}
 
-	verification, err := f.verify("", true)
+func TestRenewalWithoutCodeIsAPlainTrustedLogin(t *testing.T) {
+	for _, mode := range []string{"open", "locked"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRenewalFixture(t)
+			f.expectAuthenticator(nil)
+			f.expectPlainRotation(mode)
+
+			verification, err := f.verify("", true)
+
+			require.NoError(t, err)
+			assert.False(t, verification.VerifiedWithAuthenticator)
+			assert.NotEmpty(t, verification.TrustedDeviceToken)
+			assert.NotEqual(t, f.token, verification.TrustedDeviceToken)
+			assert.Equal(t, uint64(f.now.Unix()+100), verification.TrustedDeviceExpiresAt, "no code, no new expiry")
+			assert.NoError(t, f.mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRenewalWhileTheAccountIsCodeBlockedIsAPlainTrustedLogin(t *testing.T) {
+	f := newRenewalFixture(t)
+	f.mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).
+		WillReturnRows(authenticatorRow(f.envelope, nil, f.now.Unix()+30))
+	f.expectPlainRotation("open")
+
+	verification, err := f.verify(f.code, true)
+
+	require.NoError(t, err)
+	assert.False(t, verification.VerifiedWithAuthenticator)
+	assert.NotEmpty(t, verification.TrustedDeviceToken)
+	assert.Equal(t, uint64(f.now.Unix()+100), verification.TrustedDeviceExpiresAt)
+	assert.NoError(t, f.mock.ExpectationsWereMet())
+}
+
+func TestRenewalWhileBlockedWithAnUnusableDeviceStillAsksForACode(t *testing.T) {
+	f := newRenewalFixture(t)
+	f.mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).
+		WillReturnRows(authenticatorRow(f.envelope, nil, f.now.Unix()+30))
+	expectGameDevicePolicy(f.mock, "disabled", nil)
+	f.mock.ExpectRollback()
+
+	verification, err := f.verify(f.code, true)
 
 	assertPublicError(t, err, serviceerrors.CodeAuthenticatorRequired, "AUTHENTICATOR_REQUIRED")
 	assert.Equal(t, SecondFactorVerification{}, verification)
-	f.assertOnlyDeviceTransactionUnmet(t)
+	assert.NoError(t, f.mock.ExpectationsWereMet())
 }
 
 func TestRenewalRefusesAReplayedCodeAndKeepsTheDeviceToken(t *testing.T) {
@@ -243,16 +289,20 @@ func TestRenewalIsIgnoredWhenDevicesAreDisabled(t *testing.T) {
 	f := newRenewalFixture(t)
 	f.expectAuthenticator(nil)
 	f.expectRenewableLookup("disabled", false)
-	// The plain device path then refuses the credential under the account lock, as it always did.
+	// The plain device path then refuses the credential under the account lock, as it always did, and the code
+	// is checked like in any login.
 	expectGameDevicePolicy(f.mock, "disabled", nil)
 	f.mock.ExpectRollback()
-	f.expectNothingMore()
+	f.expectCodeAccepted()
+	f.expectPurpose("game_login", nil)
 
-	verification, err := f.verify("", true)
+	verification, err := f.verify(f.code, true)
 
-	assertPublicError(t, err, serviceerrors.CodeAuthenticatorRequired, "AUTHENTICATOR_REQUIRED")
-	assert.Equal(t, SecondFactorVerification{}, verification)
-	f.assertOnlyDeviceTransactionUnmet(t)
+	require.NoError(t, err)
+	assert.True(t, verification.VerifiedWithAuthenticator)
+	assert.Empty(t, verification.TrustedDeviceToken)
+	assert.Zero(t, verification.TrustedDeviceExpiresAt)
+	assert.NoError(t, f.mock.ExpectationsWereMet())
 }
 
 func TestRenewalIsIgnoredForAnUnknownOrExpiredDeviceToken(t *testing.T) {
@@ -264,16 +314,16 @@ func TestRenewalIsIgnoredForAnUnknownOrExpiredDeviceToken(t *testing.T) {
 		WithArgs(uint32(42), f.tokenHash[:], f.now.Unix()).
 		WillReturnError(sql.ErrNoRows)
 	f.mock.ExpectRollback()
-	f.expectAuthenticator(nil)
-	f.expectNothingMore()
+	f.expectCodeAccepted()
+	f.expectPurpose("game_login", nil)
 
-	verification, err := f.verify("", true)
+	verification, err := f.verify(f.code, true)
 
-	assertPublicError(t, err, serviceerrors.CodeAuthenticatorRequired, "AUTHENTICATOR_REQUIRED")
-	assert.Equal(t, SecondFactorVerification{}, verification)
-	err = f.mock.ExpectationsWereMet()
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "ExpectedExec")
+	require.NoError(t, err)
+	assert.True(t, verification.VerifiedWithAuthenticator)
+	assert.Empty(t, verification.TrustedDeviceToken)
+	assert.Zero(t, verification.TrustedDeviceExpiresAt)
+	assert.NoError(t, f.mock.ExpectationsWereMet())
 }
 
 func TestRenewalIsNotRequestedWithoutTheFlag(t *testing.T) {

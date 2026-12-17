@@ -25,6 +25,7 @@ message LoginResponse {
     Error error = 3;
     string trusted_device_token = 4;
     uint64 trusted_device_expires_at = 5;
+    bool trusted_device_renewal = 6;
 }
 
 message PlayData {

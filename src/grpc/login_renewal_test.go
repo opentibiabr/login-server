@@ -80,6 +80,7 @@ func TestLoginRenewsTheRememberedDeviceWithAFreshCodeAndOpensASession(t *testing
 	require.NoError(t, err)
 	require.Nil(t, response.GetError())
 	assert.NotEmpty(t, response.GetSession().GetSessionKey())
+	assert.True(t, response.GetTrustedDeviceRenewal())
 	assert.NotEmpty(t, response.GetTrustedDeviceToken())
 	assert.NotEqual(t, in.TrustedDeviceToken, response.GetTrustedDeviceToken())
 	assert.Greater(t, response.GetTrustedDeviceExpiresAt(), uint64(time.Now().Add(29*24*time.Hour).Unix()))
@@ -106,6 +107,7 @@ func TestLoginRenewalWithAWrongCodeAnswersTheChallengeAndOpensNoSession(t *testi
 	assert.Empty(t, response.GetError().GetAuthenticatorNotice())
 	assert.Nil(t, response.GetSession())
 	assert.Empty(t, response.GetTrustedDeviceToken())
+	assert.False(t, response.GetTrustedDeviceRenewal())
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

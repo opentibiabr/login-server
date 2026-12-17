@@ -27,6 +27,9 @@ type ResponsePayload struct {
 	Session                Session  `json:"session"`
 	TrustedDeviceToken     string   `json:"trusteddevicetoken,omitempty"`
 	TrustedDeviceExpiresAt uint64   `json:"trusteddeviceexpiresat,omitempty"`
+	// TrustedDeviceRenewal tells the client that this server renews a remembered device (renewtrusteddevice), so it
+	// offers renewal only where it works. It accompanies a trusted-device token and is dropped with it.
+	TrustedDeviceRenewal bool `json:"trusteddevicerenewal,omitempty"`
 }
 
 type LoginErrorPayload struct {

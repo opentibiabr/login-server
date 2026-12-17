@@ -81,6 +81,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		Session:                acc.GetGrpcSession(sessionKey, configs.GetLoginFreePremium()),
 		TrustedDeviceToken:     verification.TrustedDeviceToken,
 		TrustedDeviceExpiresAt: verification.TrustedDeviceExpiresAt,
+		TrustedDeviceRenewal:   verification.TrustedDeviceToken != "",
 	}
 
 	logger.WithFields(logrus.Fields{

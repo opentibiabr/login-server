@@ -54,7 +54,7 @@ func recordAuthenticatorPurpose(ctx context.Context, db *sql.DB, accountID uint3
 		SET last_used_purpose = ?, last_used_at = ?
 		WHERE account_id = ? AND last_used_step = ?`, purpose, now, accountID, step)
 	if err != nil {
-		logAuthenticatorPurposeError("record", accountID, err)
+		logAuthenticatorPurposeError("recorded", accountID, err)
 	}
 }
 
@@ -112,8 +112,8 @@ func pluralAgo(count int64, unit string) string {
 func logAuthenticatorPurposeError(action string, accountID uint32, err error) {
 	var mysqlErr *mysqlDriver.MySQLError
 	if errors.As(err, &mysqlErr) && mysqlErr.Number == mysqlUnknownColumn {
-		logger.Debug(fmt.Sprintf("Authenticator purpose not %sed for account %d: the columns are not migrated yet", action, accountID))
+		logger.Debug(fmt.Sprintf("Authenticator purpose not %s for account %d: the columns are not migrated yet", action, accountID))
 		return
 	}
-	logger.Warn(fmt.Sprintf("Authenticator purpose could not be %sed for account %d: %v", action, accountID, err))
+	logger.Warn(fmt.Sprintf("Authenticator purpose could not be %s for account %d: %v", action, accountID, err))
 }

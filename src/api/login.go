@@ -147,6 +147,7 @@ func (_api *Api) login(c *gin.Context) {
 		if !secureLoginRequest {
 			response.TrustedDeviceToken = ""
 			response.TrustedDeviceExpiresAt = 0
+			response.TrustedDeviceRenewal = false
 		}
 		c.JSON(http.StatusOK, response)
 	default:
@@ -214,6 +215,7 @@ func buildPayloadFromMessage(msg *login_proto_messages.LoginResponse, request mo
 		Session:                models.LoadSessionFromMessage(msg.GetSession()),
 		TrustedDeviceToken:     msg.GetTrustedDeviceToken(),
 		TrustedDeviceExpiresAt: msg.GetTrustedDeviceExpiresAt(),
+		TrustedDeviceRenewal:   msg.GetTrustedDeviceRenewal() && msg.GetTrustedDeviceToken() != "",
 	}
 }
 

@@ -499,6 +499,7 @@ func TestLoginHandlerDropsTrustedDeviceCredentialsOverPlainHTTP(t *testing.T) {
 		PlayData:               &login_proto_messages.PlayData{},
 		TrustedDeviceToken:     "must-not-cross-plain-http-response",
 		TrustedDeviceExpiresAt: 123456,
+		TrustedDeviceRenewal:   true,
 	})
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.lua")
@@ -534,6 +535,51 @@ func TestLoginHandlerDropsTrustedDeviceCredentialsOverPlainHTTP(t *testing.T) {
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.NotContains(t, response, "trusteddevicetoken")
 	assert.NotContains(t, response, "trusteddeviceexpiresat")
+	assert.NotContains(t, response, "trusteddevicerenewal")
+}
+
+func TestLoginHandlerAnnouncesRenewalSupportWithTheTrustedDeviceToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	configPath := filepath.Join(t.TempDir(), "config.lua")
+	require.NoError(t, os.WriteFile(configPath, []byte("authType = \"session\"\n"), 0o600))
+	manager, err := configs.NewLuaConfigManager(configPath)
+	require.NoError(t, err)
+
+	for _, test := range []struct {
+		name     string
+		token    string
+		renewal  bool
+		wantHint bool
+	}{
+		{name: "token with the capability", token: "rotated", renewal: true, wantHint: true},
+		{name: "token from a server without it", token: "rotated"},
+		{name: "capability without a token is not forwarded", renewal: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			connection, _ := newInMemoryLoginClient(t, &login_proto_messages.LoginResponse{
+				Session:                &login_proto_messages.Session{SessionKey: "opaque-session"},
+				PlayData:               &login_proto_messages.PlayData{},
+				TrustedDeviceToken:     test.token,
+				TrustedDeviceExpiresAt: 123456,
+				TrustedDeviceRenewal:   test.renewal,
+			})
+			router := gin.New()
+			router.POST("/login", (&Api{GrpcConnection: connection, LuaConfigManager: manager}).login)
+			body, err := json.Marshal(models.RequestPayload{Type: "login", Email: "user@example.com", Password: "password123"})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "https://login.example/login", bytes.NewBuffer(body)))
+
+			var response map[string]interface{}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+			if test.wantHint {
+				assert.Equal(t, true, response["trusteddevicerenewal"])
+			} else {
+				assert.NotContains(t, response, "trusteddevicerenewal")
+			}
+		})
+	}
 }
 
 func Test_loginHandlerReturnsNamedErrorWhenGrpcConnectionIsMissing(t *testing.T) {

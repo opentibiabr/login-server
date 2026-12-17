@@ -79,9 +79,12 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 		return verification, classifyAuthenticatorDataError(err)
 	}
 
+	now := authenticatorNow().Unix()
 	renewing := false
 	if trustedDeviceToken != "" {
-		if renew {
+		// A renewal needs a code that can be checked. Without one, or while the account is blocked, the request is a
+		// plain trusted login, so asking to renew never locks the remembered device out.
+		if renew && token != "" && entry.blockedUntil <= now {
 			// Looking is not touching: the device stays as it is until the code has been accepted.
 			valid, lookupErr := acc.trustedDeviceRenewable(ctx, db, trustedDeviceToken)
 			renewing = lookupErr == nil && valid
@@ -96,7 +99,6 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 		}
 	}
 
-	now := authenticatorNow().Unix()
 	if entry.blockedUntil > now || token == "" {
 		return verification, serviceerrors.AuthenticatorRequired()
 	}

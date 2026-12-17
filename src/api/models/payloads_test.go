@@ -81,3 +81,13 @@ func TestLoginErrorPayloadLeavesOutTheNoticeWhenThereIsNone(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Contains(t, string(noticed), `"authenticatornotice":"already used"`)
 }
+
+func TestResponsePayloadAnnouncesRenewalOnlyWhenSet(t *testing.T) {
+	plain, err := json.Marshal(ResponsePayload{})
+	assert.Nil(t, err)
+	assert.NotContains(t, string(plain), "trusteddevicerenewal")
+
+	announced, err := json.Marshal(ResponsePayload{TrustedDeviceToken: "opaque", TrustedDeviceRenewal: true})
+	assert.Nil(t, err)
+	assert.Contains(t, string(announced), `"trusteddevicerenewal":true`)
+}

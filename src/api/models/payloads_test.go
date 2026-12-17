@@ -15,6 +15,7 @@ func TestRequestPayloadAcceptsLoginMetadata(t *testing.T) {
 		"token": "123456",
 		"trusteddevicetoken": "opaque-trusted-device",
 		"trustdevice": true,
+		"renewtrusteddevice": true,
 		"devicename": "OTClient (Windows)",
 		"stayloggedin": true,
 		"clientversion": "15.20.99c34c",
@@ -33,6 +34,7 @@ func TestRequestPayloadAcceptsLoginMetadata(t *testing.T) {
 	assert.Equal(t, "123456", payload.Token)
 	assert.Equal(t, "opaque-trusted-device", payload.TrustedDeviceToken)
 	assert.True(t, payload.TrustDevice)
+	assert.True(t, payload.RenewTrustedDevice)
 	assert.Equal(t, "OTClient (Windows)", payload.DeviceName)
 }
 
@@ -62,4 +64,20 @@ func TestRequestPayloadAcceptsNewsViewedMetadata(t *testing.T) {
 	assert.Nil(t, json.Unmarshal(raw, &payload))
 	assert.Equal(t, "newsviewed", payload.Type)
 	assert.Equal(t, uint32(107), payload.ViewedID)
+}
+
+func TestRequestPayloadRenewalIsOffUnlessAsked(t *testing.T) {
+	var payload RequestPayload
+	assert.Nil(t, json.Unmarshal([]byte(`{"type": "login", "trusteddevicetoken": "opaque"}`), &payload))
+	assert.False(t, payload.RenewTrustedDevice)
+}
+
+func TestLoginErrorPayloadLeavesOutTheNoticeWhenThereIsNone(t *testing.T) {
+	plain, err := json.Marshal(LoginErrorPayload{ErrorCode: 6, ErrorMessage: "challenge"})
+	assert.Nil(t, err)
+	assert.NotContains(t, string(plain), "authenticatornotice")
+
+	noticed, err := json.Marshal(LoginErrorPayload{ErrorCode: 6, ErrorMessage: "challenge", AuthenticatorNotice: "already used"})
+	assert.Nil(t, err)
+	assert.Contains(t, string(noticed), `"authenticatornotice":"already used"`)
 }

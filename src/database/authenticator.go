@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/opentibiabr/login-server/src/authenticator"
+	"github.com/opentibiabr/login-server/src/logger"
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
 
@@ -38,6 +39,13 @@ type SecondFactorVerification struct {
 }
 
 func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, token, trustedDeviceToken, encodedKey string) (SecondFactorVerification, error) {
+	return acc.VerifyLoginSecondFactorRenewing(ctx, db, token, trustedDeviceToken, false, encodedKey)
+}
+
+// VerifyLoginSecondFactorRenewing is VerifyLoginSecondFactor for a login that may ask to renew its remembered device.
+// A renewal is honored only for a valid game device while the policy allows devices; it then needs a fresh code,
+// verified like any other, before the device is touched. In every other case it behaves like a plain login.
+func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql.DB, token, trustedDeviceToken string, renew bool, encodedKey string) (SecondFactorVerification, error) {
 	verification := SecondFactorVerification{}
 	if acc == nil || db == nil {
 		return verification, serviceerrors.LoginService(
@@ -71,12 +79,20 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 		return verification, classifyAuthenticatorDataError(err)
 	}
 
+	renewing := false
 	if trustedDeviceToken != "" {
-		replacement, expiresAt, valid, trustedErr := acc.RotateTrustedDevice(ctx, db, trustedDeviceToken)
-		if trustedErr == nil && valid {
-			verification.TrustedDeviceToken = replacement
-			verification.TrustedDeviceExpiresAt = expiresAt
-			return verification, nil
+		if renew {
+			// Looking is not touching: the device stays as it is until the code has been accepted.
+			valid, lookupErr := acc.trustedDeviceRenewable(ctx, db, trustedDeviceToken)
+			renewing = lookupErr == nil && valid
+		}
+		if !renewing {
+			replacement, expiresAt, valid, trustedErr := acc.RotateTrustedDevice(ctx, db, trustedDeviceToken)
+			if trustedErr == nil && valid {
+				verification.TrustedDeviceToken = replacement
+				verification.TrustedDeviceExpiresAt = expiresAt
+				return verification, nil
+			}
 		}
 	}
 
@@ -102,7 +118,7 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 		return verification, serviceerrors.AuthenticatorRequired()
 	}
 	if entry.lastUsedStep.Valid && matchedStep <= entry.lastUsedStep.Int64 {
-		return verification, serviceerrors.AuthenticatorRequired()
+		return verification, serviceerrors.WithNotice(serviceerrors.AuthenticatorRequired(), replayedCodeNotice(ctx, db, acc.ID, now))
 	}
 
 	result, err := db.ExecContext(ctx, `UPDATE account_authenticators
@@ -121,6 +137,20 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 	}
 
 	verification.VerifiedWithAuthenticator = true
+	purpose := purposeGameLogin
+	if renewing {
+		replacement, expiresAt, renewed, renewErr := acc.renewTrustedDevice(ctx, db, trustedDeviceToken)
+		switch {
+		case renewErr != nil:
+			// The code is spent and proves the owner, so the login goes on; the device keeps its old token.
+			logger.Warn(fmt.Sprintf("Trusted device renewal failed for account %d: %v", acc.ID, renewErr))
+		case renewed:
+			verification.TrustedDeviceToken = replacement
+			verification.TrustedDeviceExpiresAt = expiresAt
+			purpose = purposeGameDeviceRenew
+		}
+	}
+	recordAuthenticatorPurpose(ctx, db, acc.ID, matchedStep, purpose, now)
 	return verification, nil
 }
 

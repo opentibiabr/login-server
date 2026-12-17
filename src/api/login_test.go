@@ -465,6 +465,7 @@ func Test_loginHandlerReturnsSessionFlowVariants(t *testing.T) {
 				DeviceCookie:       "test-device",
 				TrustedDeviceToken: "trusted-device",
 				TrustDevice:        true,
+				RenewTrustedDevice: true,
 				DeviceName:         "OTClient (Windows)",
 			})
 
@@ -482,6 +483,7 @@ func Test_loginHandlerReturnsSessionFlowVariants(t *testing.T) {
 					assert.Equal(t, "123456", loginService.request.GetToken())
 					assert.Equal(t, "trusted-device", loginService.request.GetTrustedDeviceToken())
 					assert.True(t, loginService.request.GetTrustDevice())
+					assert.True(t, loginService.request.GetRenewTrustedDevice())
 					assert.Equal(t, "OTClient (Windows)", loginService.request.GetDeviceName())
 					tt.assertions(t, payload)
 				})
@@ -513,6 +515,7 @@ func TestLoginHandlerDropsTrustedDeviceCredentialsOverPlainHTTP(t *testing.T) {
 		Token:              "123456",
 		TrustedDeviceToken: "must-not-cross-plain-http",
 		TrustDevice:        true,
+		RenewTrustedDevice: true,
 		DeviceName:         "OTClient (Windows)",
 	})
 	require.NoError(t, err)
@@ -525,6 +528,7 @@ func TestLoginHandlerDropsTrustedDeviceCredentialsOverPlainHTTP(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Empty(t, loginService.request.GetTrustedDeviceToken())
 	assert.False(t, loginService.request.GetTrustDevice())
+	assert.False(t, loginService.request.GetRenewTrustedDevice())
 	assert.Empty(t, loginService.request.GetDeviceName())
 	var response map[string]interface{}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
@@ -734,4 +738,37 @@ func TestBuildErrorPayloadsCarryThePasswordChangeRequiredError(t *testing.T) {
 	assert.Equal(t, serviceerrors.CodePasswordChangeRequired, fromPublic.ErrorCode)
 	assert.Equal(t, fromPublic, fromMessage)
 	assert.Equal(t, serviceerrors.DefaultPasswordChangeRequiredMessage, fromMessage.ErrorMessage)
+}
+
+func TestLoginHandlerPassesTheAuthenticatorNoticeToTheClient(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	configPath := filepath.Join(t.TempDir(), "config.lua")
+	require.NoError(t, os.WriteFile(configPath, []byte("authType = \"session\"\n"), 0o600))
+	manager, err := configs.NewLuaConfigManager(configPath)
+	require.NoError(t, err)
+	const notice = "This code was already used 40 seconds ago to confirm: password change on the website. If this was not you, change your password and contact support."
+
+	for _, withNotice := range []bool{true, false} {
+		message := &login_proto_messages.Error{Code: serviceerrors.CodeAuthenticatorRequired, Message: "challenge"}
+		if withNotice {
+			message.AuthenticatorNotice = notice
+		}
+		connection, _ := newInMemoryLoginClient(t, &login_proto_messages.LoginResponse{Error: message})
+		router := gin.New()
+		router.POST("/login", (&Api{GrpcConnection: connection, LuaConfigManager: manager}).login)
+		body, err := json.Marshal(models.RequestPayload{Type: "login", Email: "user@example.com", Password: "password123"})
+		require.NoError(t, err)
+		recorder := httptest.NewRecorder()
+
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "http://login.example/login", bytes.NewBuffer(body)))
+
+		var response map[string]interface{}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+		assert.Equal(t, float64(serviceerrors.CodeAuthenticatorRequired), response["errorCode"])
+		if withNotice {
+			assert.Equal(t, notice, response["authenticatornotice"])
+		} else {
+			assert.NotContains(t, response, "authenticatornotice")
+		}
+	}
 }

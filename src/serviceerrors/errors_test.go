@@ -29,3 +29,15 @@ func TestPasswordChangeRequiredUsesTheConfiguredMessage(t *testing.T) {
 	SetPasswordChangeRequiredMessage("Change it on the site.")
 	assert.Equal(t, "Change it on the site.", PasswordChangeRequired().Message)
 }
+
+func TestWithNoticeCopiesTheErrorAndIgnoresEmptyNotices(t *testing.T) {
+	original := AuthenticatorRequired()
+
+	noticed := WithNotice(original, "already used")
+
+	assert.Equal(t, "already used", noticed.Notice)
+	assert.Equal(t, original.Code, noticed.Code)
+	assert.Empty(t, original.Notice, "the shared error value must not be modified")
+	assert.Same(t, original, WithNotice(original, ""))
+	assert.Nil(t, WithNotice(nil, "already used"))
+}

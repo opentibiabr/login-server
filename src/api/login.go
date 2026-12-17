@@ -103,11 +103,13 @@ func (_api *Api) login(c *gin.Context) {
 		trustedDeviceToken := ""
 		trustDevice := false
 		deviceName := ""
+		renewTrustedDevice := false
 		secureLoginRequest := _api.isSecureLoginRequest(c)
 		if secureLoginRequest {
 			trustedDeviceToken = payload.TrustedDeviceToken
 			trustDevice = payload.TrustDevice
 			deviceName = payload.DeviceName
+			renewTrustedDevice = payload.RenewTrustedDevice
 		}
 
 		res, err := grpcClient.Login(
@@ -119,6 +121,7 @@ func (_api *Api) login(c *gin.Context) {
 				TrustedDeviceToken: trustedDeviceToken,
 				TrustDevice:        trustDevice,
 				DeviceName:         deviceName,
+				RenewTrustedDevice: renewTrustedDevice,
 			},
 		)
 
@@ -216,8 +219,9 @@ func buildPayloadFromMessage(msg *login_proto_messages.LoginResponse, request mo
 
 func buildErrorPayloadFromMessage(msg *login_proto_messages.LoginResponse) models.LoginErrorPayload {
 	return models.LoginErrorPayload{
-		ErrorCode:    int(msg.Error.Code),
-		ErrorMessage: msg.Error.Message,
+		ErrorCode:           int(msg.Error.Code),
+		ErrorMessage:        msg.Error.Message,
+		AuthenticatorNotice: msg.Error.GetAuthenticatorNotice(),
 	}
 }
 

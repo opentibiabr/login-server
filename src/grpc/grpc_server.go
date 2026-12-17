@@ -1,6 +1,7 @@
 package grpc_login_server
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net"
@@ -9,13 +10,18 @@ import (
 	"github.com/opentibiabr/login-server/src/configs"
 	"github.com/opentibiabr/login-server/src/database"
 	"github.com/opentibiabr/login-server/src/grpc/login_proto_messages"
+	"github.com/opentibiabr/login-server/src/logger"
+	"github.com/opentibiabr/login-server/src/passwords"
 	"github.com/opentibiabr/login-server/src/server"
+	"github.com/opentibiabr/login-server/src/serviceerrors"
 	"google.golang.org/grpc"
 )
 
 type GrpcServer struct {
 	DB                         *sql.DB
 	AuthenticatorEncryptionKey string
+	// Passwords verifies account passwords; nil uses the defaults, which never rewrite a stored value.
+	Passwords *passwords.Hasher
 	login_proto_messages.LoginServiceServer
 	server.ServerInterface
 }
@@ -25,6 +31,12 @@ func Initialize(gConfigs configs.GlobalConfigs) *GrpcServer {
 
 	ls.DB = database.PullConnection(gConfigs)
 	ls.AuthenticatorEncryptionKey = gConfigs.LoginServerConfigs.Authenticator.EncryptionKey
+	rehash, concurrency := configs.GetLoginPasswordRehash(), configs.GetLoginPasswordHashConcurrency()
+	ls.Passwords = passwords.NewHasher(concurrency, rehash)
+	serviceerrors.SetPasswordChangeRequiredMessage(configs.GetLoginPasswordChangeMessage())
+	database.DetectPasswordChangeRequired(context.Background(), ls.DB)
+	logger.Info(fmt.Sprintf("Account password_change_required check: %s", database.PasswordChangeRequiredState()))
+	logger.Info(fmt.Sprintf("Account passwords: upgrade after login %t, %d simultaneous Argon2id computations", rehash, concurrency))
 
 	return &ls
 }

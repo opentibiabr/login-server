@@ -377,7 +377,6 @@ func TestTrustedDeviceSessionCommitsOnlyWithCurrentGameCredential(t *testing.T) 
 }
 
 func TestGameDeviceEnrollmentAllowedFollowsGamePolicy(t *testing.T) {
-	const authenticate = `SELECT id, type, premdays, lastday FROM accounts WHERE (email = ? OR name = ?) AND password = ?`
 	const policy = `SELECT game_mode FROM account_device_policies WHERE account_id = ?`
 	passwordHash := fmt.Sprintf("%x", sha1.Sum([]byte("secret")))
 	for _, tc := range []struct {
@@ -394,9 +393,9 @@ func TestGameDeviceEnrollmentAllowedFollowsGamePolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := newAuthenticatorMock(t)
-			mock.ExpectQuery(regexp.QuoteMeta(authenticate)).
-				WithArgs("user@example.com", "user@example.com", passwordHash).
-				WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0)))
+			mock.ExpectQuery(credentialsQuery).
+				WithArgs("user@example.com", "user@example.com", "user@example.com").
+				WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday", "password"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0), passwordHash))
 			query := mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42))
 			if tc.policyErr != nil {
 				query.WillReturnError(tc.policyErr)
@@ -416,7 +415,7 @@ func TestGameDeviceEnrollmentAllowedFollowsGamePolicy(t *testing.T) {
 func TestGameDeviceEnrollmentAllowedFailsClosedWithoutProvenCredentialsOrPolicy(t *testing.T) {
 	t.Run("wrong credentials", func(t *testing.T) {
 		db, mock := newAuthenticatorMock(t)
-		mock.ExpectQuery(`SELECT id, type, premdays, lastday FROM accounts`).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(credentialsQuery).WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday", "password"}))
 
 		allowed, err := (&Account{Email: "user@example.com", Password: "wrong"}).GameDeviceEnrollmentAllowed(context.Background(), db)
 
@@ -427,8 +426,8 @@ func TestGameDeviceEnrollmentAllowedFailsClosedWithoutProvenCredentialsOrPolicy(
 	t.Run("policy storage failure", func(t *testing.T) {
 		db, mock := newAuthenticatorMock(t)
 		failure := errors.New("policy storage unavailable")
-		mock.ExpectQuery(`SELECT id, type, premdays, lastday FROM accounts`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0)))
+		mock.ExpectQuery(credentialsQuery).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday", "password"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0), fmt.Sprintf("%x", sha1.Sum([]byte("secret")))))
 		mock.ExpectQuery(`SELECT game_mode FROM account_device_policies`).WillReturnError(failure)
 
 		allowed, err := (&Account{Email: "user@example.com", Password: "secret"}).GameDeviceEnrollmentAllowed(context.Background(), db)

@@ -125,6 +125,9 @@ func Test_buildErrorPayloadFromMessage(t *testing.T) {
 }
 
 func Test_buildPayloadFromMessage(t *testing.T) {
+	// The expected world is open PvP (0) whatever the environment running the tests configures.
+	t.Setenv("SERVER_PATH", "")
+	t.Setenv("SERVER_PVP_TYPE", "")
 	request := models.RequestPayload{
 		DeviceCookie: "device-cookie",
 		Email:        "player@example.invalid",
@@ -623,7 +626,6 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 	manager, err := configs.NewLuaConfigManager(configPath)
 	require.NoError(t, err)
 	passwordHash := fmt.Sprintf("%x", sha1.Sum([]byte("password123")))
-	const authenticate = `SELECT id, type, premdays, lastday FROM accounts WHERE (email = ? OR name = ?) AND password = ?`
 	const policy = `SELECT game_mode FROM account_device_policies WHERE account_id = ?`
 
 	for _, test := range []struct {
@@ -637,7 +639,7 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 		{
 			name: "open policy", url: "https://login.example/login", errorCode: serviceerrors.CodeAuthenticatorRequired,
 			expect: func(mock sqlmock.Sqlmock) {
-				expectChallengeAccount(mock, authenticate, passwordHash)
+				expectChallengeAccount(mock, passwordHash)
 				mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42)).WillReturnRows(sqlmock.NewRows([]string{"game_mode"}).AddRow("open"))
 			},
 			wantField: true, wantAllows: true,
@@ -645,7 +647,7 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 		{
 			name: "account without a saved policy", url: "https://login.example/login", errorCode: serviceerrors.CodeAuthenticatorRequired,
 			expect: func(mock sqlmock.Sqlmock) {
-				expectChallengeAccount(mock, authenticate, passwordHash)
+				expectChallengeAccount(mock, passwordHash)
 				mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42)).WillReturnError(sql.ErrNoRows)
 			},
 			wantField: true, wantAllows: true,
@@ -653,7 +655,7 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 		{
 			name: "locked policy", url: "https://login.example/login", errorCode: serviceerrors.CodeAuthenticatorRequired,
 			expect: func(mock sqlmock.Sqlmock) {
-				expectChallengeAccount(mock, authenticate, passwordHash)
+				expectChallengeAccount(mock, passwordHash)
 				mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42)).WillReturnRows(sqlmock.NewRows([]string{"game_mode"}).AddRow("locked"))
 			},
 			wantField: true, wantAllows: false,
@@ -661,7 +663,7 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 		{
 			name: "disabled policy", url: "https://login.example/login", errorCode: serviceerrors.CodeAuthenticatorRequired,
 			expect: func(mock sqlmock.Sqlmock) {
-				expectChallengeAccount(mock, authenticate, passwordHash)
+				expectChallengeAccount(mock, passwordHash)
 				mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42)).WillReturnRows(sqlmock.NewRows([]string{"game_mode"}).AddRow("disabled"))
 			},
 			wantField: true, wantAllows: false,
@@ -674,7 +676,7 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 		{
 			name: "policy lookup failure leaves the answer out", url: "https://login.example/login", errorCode: serviceerrors.CodeAuthenticatorRequired,
 			expect: func(mock sqlmock.Sqlmock) {
-				expectChallengeAccount(mock, authenticate, passwordHash)
+				expectChallengeAccount(mock, passwordHash)
 				mock.ExpectQuery(regexp.QuoteMeta(policy)).WithArgs(uint32(42)).WillReturnError(errors.New("policy storage unavailable"))
 			},
 			wantField: false,
@@ -715,8 +717,21 @@ func TestLoginHandlerTellsAuthenticatorChallengeWhetherDeviceMayBeRemembered(t *
 	}
 }
 
-func expectChallengeAccount(mock sqlmock.Sqlmock, authenticate string, passwordHash string) {
-	mock.ExpectQuery(regexp.QuoteMeta(authenticate)).
-		WithArgs("user@example.com", "user@example.com", passwordHash).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0)))
+func expectChallengeAccount(mock sqlmock.Sqlmock, passwordHash string) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, type, premdays, lastday, password FROM accounts WHERE email = ? OR name = ? ORDER BY email = ? DESC, id")).
+		WithArgs("user@example.com", "user@example.com", "user@example.com").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "type", "premdays", "lastday", "password"}).AddRow(uint32(42), uint32(1), uint32(0), uint32(0), passwordHash))
+}
+
+func TestBuildErrorPayloadsCarryThePasswordChangeRequiredError(t *testing.T) {
+	publicErr := serviceerrors.PasswordChangeRequired()
+
+	fromPublic := buildErrorPayloadFromPublicError(publicErr)
+	fromMessage := buildErrorPayloadFromMessage(&login_proto_messages.LoginResponse{
+		Error: &login_proto_messages.Error{Code: uint32(publicErr.Code), Message: publicErr.Message},
+	})
+
+	assert.Equal(t, serviceerrors.CodePasswordChangeRequired, fromPublic.ErrorCode)
+	assert.Equal(t, fromPublic, fromMessage)
+	assert.Equal(t, serviceerrors.DefaultPasswordChangeRequiredMessage, fromMessage.ErrorMessage)
 }

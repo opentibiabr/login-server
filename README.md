@@ -48,13 +48,16 @@ You can also download our docker image and apply the environment variables to yo
 |`LOGIN_IP`           | `login ip address`                   |
 |`LOGIN_HTTP_PORT`    | `login http port`                    |
 |`LOGIN_GRPC_PORT`    | `login grpc port`                    |
+|`LOGIN_FREE_PREMIUM` | `true` (or `1`, `t`, `True`: any value Go's `strconv.ParseBool` reads as true) shows an account without paid time as a free premium account in the client character list; use it when the game server runs with freePremium. Unset, empty or any other value shows it as a free account. An account with paid time (`accounts.lastday` in the future) shows its whole days left, rounded down and never less than one while any paid time is left|
 |`LOGIN_TRUSTED_PROXIES`|`comma-separated IP/CIDR allowlist of reverse proxies permitted to supply forwarding headers; empty by default`|
 |`RATE_LIMITER_BURST` | `rate limiter same request burst`    |
 |`RATE_LIMITER_RATE`  | `rate limit request per sec per user`|
 |`AUTHENTICATOR_ENCRYPTION_KEY`|`base64-encoded 32-byte AES key shared with the account website; required at login-server startup`|
 |`SERVER_IP`          | `game server IP address`             |
 |`SERVER_LOCATION`    | `game server location`               |
+|`SERVER_PVP_TYPE`    | world PvP type in the world list (`pvptype`): a `worldType` name (`retro-pvp`, `pvp`, `no-pvp`, `pvp-enforced`, `retro-pvp-enforced`, `expert-pvp`) or a client code 0 to 4. Unset: `worldType` from the `config.lua` of `SERVER_PATH`; without either, or unknown, open PvP |
 |`SERVER_NAME`        | `game server name; the official client sends this exact value plus newline before the first world-login packet` |
+|`SERVER_PATH`        | game server folder. Logins read its `config.lua` each time (`serverName`, `worldType`). After one good read, a later failure (unreadable, missing or without `serverName`) keeps the last good values and is logged as an error |
 |`SERVER_PORT`        | `game server game port`              |
 |`VOCATIONS`          | `game vocation list csv (a,b,c)`     |
 
@@ -80,9 +83,35 @@ seconds, including slow bodies that begin while capacity is available.
 **Build**  
 `RUN go build -o TARGET_NAME ./src/`
 
+## Account passwords
+
+`accounts.password` is read by its own format, so accounts in different formats work side by side:
+
+| Stored value | Meaning |
+|---|---|
+| `$argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>` | Argon2id of the password, as written by PHP `password_hash` or libargon2. The parameters are read from the value (limits: `m` up to 262144 KiB, `t` and `p` up to 16) |
+| `sha1:$argon2id$...` | Argon2id of the lowercase hexadecimal SHA-1 of the password: a former SHA-1 value wrapped without knowing the password |
+| 40 hexadecimal characters | Legacy SHA-1 of the password |
+
+|NAME|HINT|
+|---|---|
+|`LOGIN_PASSWORD_REHASH`| `true` replaces a SHA-1, wrapped or weaker Argon2id value (less memory, or the same memory and fewer passes) with `m=65536,t=3,p=1` after a successful password check. Default `false`. A failed update is logged and does not fail the login. Nothing is written, and nothing is hashed, while `accounts.password` holds fewer than 128 characters (widen it first, see below) |
+|`LOGIN_PASSWORD_CHANGE_MESSAGE`| Message shown (error `PASSWORD_CHANGE_REQUIRED`, code 8) when the password is correct but `accounts.password_change_required` is `1`. Default: `You must change your account password on the website before you can play.` The check exists only when that column is present (detected once at startup); without it logins are unchanged. A wrong password still answers the normal invalid-credentials error, and no session, trusted-device token or password upgrade is issued for a flagged account |
+|`LOGIN_PASSWORD_HASH_CONCURRENCY`| Argon2id computations that may run at once (1 to 64, default 2). A login that cannot get a slot within 10 seconds answers `PASSWORD_VERIFICATION_BUSY` (LS-3005), which is not a credentials error |
+
+Memory: each computation uses the `m` of the value it checks (64 MiB for the values written here). It is released before the slot is handed over, but the runtime does not return it at once: plan for that amount per slot and one more. On a service limited to 256 MiB, set the concurrency to 1, and keep stored values at `m=65536`. One request computes Argon2id for at most 8 accounts sharing the same email or name. One computation takes on the order of 100 ms of one CPU core.
+
+Enable `LOGIN_PASSWORD_REHASH` only when everything else that reads `accounts.password` accepts Argon2id (the game server, when it runs with `authType = "password"` or the old protocol, and the account website), widen the column if it is narrower than 128 characters (for example `ALTER TABLE accounts MODIFY password VARCHAR(255) NOT NULL;`, keeping the column's own nullability and default), and give the login-server database user `UPDATE` on that column:
+
+```sql
+GRANT UPDATE (`password`) ON `canary`.`accounts` TO 'login'@'localhost';
+```
+
+After values have been rewritten, do not roll back to a version that only reads SHA-1: those accounts could not log in.
+
 ## Two-factor authentication
 
-The login endpoint accepts an optional six-digit `token` field. Accounts with a row in `account_authenticators` must provide a valid RFC 6238 TOTP code. Account types 4 and higher must enroll before they can log in; enrollment remains optional for other accounts.
+The login endpoint accepts an optional six-digit `token` field. Accounts with a row in `account_authenticators` must provide a valid RFC 6238 TOTP code. Account types 4 and higher, and accounts that own a character that is not deleted with `players.group_id` 4 or higher, must enroll before they can log in; enrollment remains optional for other accounts. For an account without an authenticator, a failure to read its characters' groups refuses the login.
 
 The account website owns enrollment and stores the secret only after the player confirms the first code. The website and login server must use the same `AUTHENTICATOR_ENCRYPTION_KEY`. Generate it once with `openssl rand -base64 32`, store it outside the database, and do not rotate it without re-encrypting enrolled secrets.
 

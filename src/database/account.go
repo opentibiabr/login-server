@@ -3,7 +3,6 @@ package database
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
@@ -15,6 +14,8 @@ import (
 
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/opentibiabr/login-server/src/grpc/login_proto_messages"
+	"github.com/opentibiabr/login-server/src/logger"
+	"github.com/opentibiabr/login-server/src/passwords"
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
 
@@ -33,9 +34,35 @@ const secondsInADay = 24 * 60 * 60
 const sessionDuration = 24 * time.Hour
 const sessionPersistenceTimeout = 3 * time.Second
 
+const passwordUpgradeTimeout = 3 * time.Second
+
+// maxArgon2idPerLogin bounds the hashing one request can ask for when many accounts share an identifier. Legacy
+// values cost next to nothing and are all checked.
+const maxArgon2idPerLogin = 8
+
+// passwordCheckTimeout bounds how long a login waits for a hashing slot.
+var passwordCheckTimeout = 10 * time.Second
+
+// Every account the identifier names is a candidate: the schema does not require unique emails.
+const selectCredentialsStatement = "SELECT id, type, premdays, lastday, password FROM accounts WHERE email = ? OR name = ? ORDER BY email = ? DESC, id"
+
+// passwordColumnWidthStatement reads the width of accounts.password. It is checked before hashing so a narrow column
+// costs one cheap query instead of an Argon2id computation that could never be stored.
+const passwordColumnWidthStatement = "SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'accounts' AND COLUMN_NAME = 'password'"
+
+// The column width stays part of the condition as the final guard: without strict SQL mode a narrow column would
+// silently cut the new value and lock the account out.
+const upgradePasswordStatement = "UPDATE accounts SET password = ? WHERE id = ? AND password = ? AND ? <= " +
+	"(" + passwordColumnWidthStatement + ")"
+
+var defaultPasswordHasher = passwords.NewHasher(passwords.DefaultConcurrency, false)
+
 var ErrAccountSessionStorageUnavailable = errors.New("account session persistence unavailable")
 
-func (acc *Account) Authenticate(db *sql.DB) error {
+// Authenticate finds the account whose email or name is acc.Email and whose stored password matches acc.Password.
+// It returns sql.ErrNoRows when there is none. With rehashing enabled, a matching value in an older format is
+// replaced; failing to replace it does not fail the login.
+func (acc *Account) Authenticate(ctx context.Context, db *sql.DB, hasher *passwords.Hasher) error {
 	if db == nil {
 		return serviceerrors.LoginService(
 			serviceerrors.CodeDatabaseUnavailable,
@@ -43,27 +70,157 @@ func (acc *Account) Authenticate(db *sql.DB) error {
 			errors.New("database connection is nil"),
 		)
 	}
-
-	h := sha1.New()
-	h.Write([]byte(acc.Password))
-
-	p := h.Sum(nil)
-	passwordHash := fmt.Sprintf("%x", p)
-
-	statement := "SELECT id, type, premdays, lastday FROM accounts WHERE (email = ? OR name = ?) AND password = ?"
-
-	err := db.QueryRow(statement, acc.Email, acc.Email, passwordHash).Scan(&acc.ID, &acc.Type, &acc.PremDays, &acc.LastDay)
+	if hasher == nil {
+		hasher = defaultPasswordHasher
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A blank identifier would name every account without an e-mail address; databases ignore trailing spaces.
+	if strings.TrimSpace(acc.Email) == "" {
+		return sql.ErrNoRows
+	}
+	candidates, unreadable, err := loadCredentials(ctx, db, acc.Email)
 	if err != nil {
 		return err
 	}
+	checkCtx, cancel := context.WithTimeout(ctx, passwordCheckTimeout)
+	defer cancel()
 
+	computedArgon2id := 0
+	for _, candidate := range candidates {
+		usesArgon2id := passwords.IsArgon2id(candidate.password)
+		if usesArgon2id && computedArgon2id == maxArgon2idPerLogin {
+			continue
+		}
+		matches, err := hasher.Verify(checkCtx, acc.Password, candidate.password)
+		if errors.Is(err, passwords.ErrBusy) {
+			return busyError(err)
+		}
+		if usesArgon2id && err == nil {
+			computedArgon2id++
+		}
+		if err != nil {
+			logger.Warn(fmt.Sprintf("Account %d has an unusable stored password: %v", candidate.id, err))
+			continue
+		}
+		if !matches {
+			continue
+		}
+
+		acc.ID, acc.Type, acc.PremDays, acc.LastDay = candidate.id, candidate.accountType, candidate.premDays, candidate.lastDay
+		// Only a correct password reveals the flag, and nothing is rewritten for a flagged account.
+		if err := acc.ensurePasswordChangeNotRequired(ctx, db); err != nil {
+			return err
+		}
+		// An upgraded value is limited like every Argon2id value: replacing one that sits beyond the bound would make the
+		// account unverifiable through this identifier, so it keeps its format.
+		if hasher.RehashEnabled() && passwords.NeedsRehash(candidate.password) && computedArgon2id < maxArgon2idPerLogin {
+			if err := upgradeStoredPassword(ctx, db, hasher, candidate, acc.Password); err != nil {
+				logger.Warn(fmt.Sprintf("Account %d kept its previous password format: %v", candidate.id, err))
+			}
+		}
+		return nil
+	}
+
+	if unreadable != nil {
+		return unreadable
+	}
+	// While values are being upgraded, an unknown account and a wrong password on a legacy value take as long as a
+	// wrong password on an Argon2id value, and are refused as busy under the same conditions.
+	if computedArgon2id == 0 && hasher.RehashEnabled() {
+		if err := hasher.Waste(checkCtx, acc.Password); errors.Is(err, passwords.ErrBusy) {
+			return busyError(err)
+		}
+	}
+	return sql.ErrNoRows
+}
+
+func busyError(cause error) error {
+	return serviceerrors.LoginService(serviceerrors.CodePasswordVerificationBusy, "PASSWORD_VERIFICATION_BUSY", cause)
+}
+
+type storedCredentials struct {
+	id          uint32
+	accountType uint32
+	premDays    uint32
+	lastDay     uint32
+	password    string
+}
+
+// loadCredentials reads every candidate before any hashing, so no database connection is held while hashing. A row
+// which cannot be read does not hide the others; its error is returned in unreadable. Rows without a password are
+// no candidates.
+func loadCredentials(ctx context.Context, db *sql.DB, identifier string) (candidates []storedCredentials, unreadable error, err error) {
+	rows, err := db.QueryContext(ctx, selectCredentialsStatement, identifier, identifier, identifier)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var candidate storedCredentials
+		var password sql.NullString
+		if scanErr := rows.Scan(&candidate.id, &candidate.accountType, &candidate.premDays, &candidate.lastDay, &password); scanErr != nil {
+			unreadable = scanErr
+			continue
+		}
+		if !password.Valid {
+			continue
+		}
+		candidate.password = password.String
+		candidates = append(candidates, candidate)
+	}
+	return candidates, unreadable, rows.Err()
+}
+
+// upgradeStoredPassword replaces the value that has just been verified. The previous value is part of the condition,
+// so a password changed in the meantime is never overwritten.
+func upgradeStoredPassword(ctx context.Context, db *sql.DB, hasher *passwords.Hasher, current storedCredentials, password string) error {
+	upgradeCtx, cancel := context.WithTimeout(ctx, passwordUpgradeTimeout)
+	defer cancel()
+
+	if err := checkPasswordColumnWidth(upgradeCtx, db); err != nil {
+		return err
+	}
+	upgraded, err := hasher.Hash(upgradeCtx, password)
+	if err != nil {
+		return err
+	}
+	result, err := db.ExecContext(upgradeCtx, upgradePasswordStatement, upgraded, current.id, current.password, passwords.MinColumnLength)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return fmt.Errorf("not replaced: the value changed meanwhile or accounts.password holds fewer than %d characters", passwords.MinColumnLength)
+	}
 	return nil
 }
 
-func (acc *Account) GetGrpcSession(sessionKey string) *login_proto_messages.Session {
+func checkPasswordColumnWidth(ctx context.Context, db *sql.DB) error {
+	var width sql.NullInt64
+	if err := db.QueryRowContext(ctx, passwordColumnWidthStatement).Scan(&width); err != nil {
+		return fmt.Errorf("reading the width of accounts.password: %w", err)
+	}
+	if !width.Valid || width.Int64 < passwords.MinColumnLength {
+		return fmt.Errorf("accounts.password holds fewer than %d characters; widen it, for example ALTER TABLE accounts MODIFY password VARCHAR(255) NOT NULL", passwords.MinColumnLength)
+	}
+	return nil
+}
+
+// GetGrpcSession builds the session the client shows in its character list. The premium state comes from `lastday`, the
+// moment the paid time ends, which is what the game server and the website read. The `premdays` column is only a
+// cache of the days left that nothing refreshes when the time expires, so it is not used for the account status.
+// When freePremium is true, an account without paid time is shown as a free premium account instead of a free one.
+func (acc *Account) GetGrpcSession(sessionKey string, freePremium bool) *login_proto_messages.Session {
+	isPremium, premiumUntil := acc.PremiumStatus(time.Now(), freePremium)
 	return &login_proto_messages.Session{
-		IsPremium:    acc.PremDays > 0,
-		PremiumUntil: acc.GetPremiumTime(),
+		IsPremium:    isPremium,
+		PremiumUntil: premiumUntil,
 		SessionKey:   sessionKey,
 		LastLogin:    acc.LastLogin,
 	}
@@ -140,16 +297,37 @@ func (acc *Account) createSession(ctx context.Context, writer accountSessionWrit
 	return sessionKey, nil
 }
 
-func (acc *Account) GetPremiumTime() uint64 {
-	if acc.PremDays > 0 {
-		return uint64(time.Now().Unix()) + uint64(acc.PremDays*secondsInADay)
+// The client turns premiumuntil into whole days, floor((premiumuntil - now) / 86400), and treats exactly 65535 days as
+// "free premium". The extra half day keeps that count at 65535 while the client clock is less than half a day behind or
+// at most half a day ahead of the login server clock (it shows 65536 or 65534 days outside that window).
+const freePremiumDays = 65535
+const freePremiumSeconds = freePremiumDays*secondsInADay + secondsInADay/2
+
+// With less than a day (plus the margin for latency) of paid time left the client would count 0 days and print the free
+// days text, as if the paid time had already ended, and its expiry highlight would turn off on the day it matters most.
+// While less than a day and a half is left, report a day and a half instead, so the client shows one day left.
+const minimumPaidSeconds = secondsInADay + secondsInADay/2
+
+// PremiumStatus returns whether the account is premium and until when, for the client. An account with paid time
+// (`lastday` in the future) reports that moment, so the client shows the whole days left (rounded down, like Canary's
+// remaining days), and at least one day while any paid time is left. Without paid time it reports the free premium
+// value when freePremium is true, and no premium otherwise.
+func (acc *Account) PremiumStatus(now time.Time, freePremium bool) (bool, uint64) {
+	if remaining := int64(acc.LastDay) - now.Unix(); remaining > 0 {
+		if remaining < minimumPaidSeconds {
+			return true, uint64(now.Unix()) + minimumPaidSeconds
+		}
+		return true, uint64(acc.LastDay)
 	}
-	return 0
+	if freePremium {
+		return true, uint64(now.Unix()) + freePremiumSeconds
+	}
+	return false, 0
 }
 
-func LoadAccount(email string, password string, DB *sql.DB) (*Account, error) {
+func LoadAccount(ctx context.Context, email string, password string, DB *sql.DB, hasher *passwords.Hasher) (*Account, error) {
 	acc := Account{Email: email, Password: password}
-	if err := acc.Authenticate(DB); err != nil {
+	if err := acc.Authenticate(ctx, DB, hasher); err != nil {
 		return nil, classifyAuthenticationError(err)
 	}
 

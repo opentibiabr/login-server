@@ -56,7 +56,7 @@ func (acc *Account) GameDeviceEnrollmentAllowed(ctx context.Context, db *sql.DB)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := acc.Authenticate(db); err != nil {
+	if err := acc.Authenticate(ctx, db, nil); err != nil {
 		return false, err
 	}
 	mode := defaultGameDeviceMode

@@ -23,7 +23,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		return ls.loginLivestream(ctx, in.Password)
 	}
 
-	acc, err := database.LoadAccount(in.Email, in.Password, ls.DB)
+	acc, err := database.LoadAccount(ctx, in.Email, in.Password, ls.DB, ls.Passwords)
 	if err != nil {
 		return buildLoginErrorResponse(err, false), nil
 	}
@@ -78,7 +78,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 			Characters: characters,
 			Worlds:     models.BuildWorldsMessage(configs.GetGameServerConfigs()),
 		},
-		Session:                acc.GetGrpcSession(sessionKey),
+		Session:                acc.GetGrpcSession(sessionKey, configs.GetLoginFreePremium()),
 		TrustedDeviceToken:     verification.TrustedDeviceToken,
 		TrustedDeviceExpiresAt: verification.TrustedDeviceExpiresAt,
 	}

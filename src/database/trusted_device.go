@@ -255,16 +255,23 @@ func normalizeTrustedDeviceName(name string) string {
 	return string(runes[:trustedDeviceNameLength])
 }
 
+// trustedDeviceRef names one remembered device, as the owner sees it on the website.
+type trustedDeviceRef struct {
+	id   int64
+	name string
+}
+
 // trustedDeviceRenewable reports whether token names an unexpired game device of the account while the game policy
-// still allows remembered devices (open or locked). It changes nothing, so a renewal request whose code then fails
-// leaves the device and its token exactly as they were.
-func (acc *Account) trustedDeviceRenewable(ctx context.Context, db *sql.DB, token string) (bool, error) {
+// still allows remembered devices (open or locked), and which device it is. It changes nothing, so a renewal request
+// whose code then fails leaves the device and its token exactly as they were.
+func (acc *Account) trustedDeviceRenewable(ctx context.Context, db *sql.DB, token string) (trustedDeviceRef, bool, error) {
+	device := trustedDeviceRef{}
 	if acc == nil || db == nil || token == "" {
-		return false, nil
+		return device, false, nil
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil || len(raw) != trustedDeviceTokenBytes {
-		return false, nil
+		return device, false, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -272,20 +279,22 @@ func (acc *Account) trustedDeviceRenewable(ctx context.Context, db *sql.DB, toke
 	mode := defaultGameDeviceMode
 	err = db.QueryRowContext(ctx, `SELECT game_mode FROM account_device_policies WHERE account_id = ?`, acc.ID).Scan(&mode)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+		return device, false, err
 	}
 	if mode != "open" && mode != "locked" {
-		return false, nil
+		return device, false, nil
 	}
 	tokenHash := sha256.Sum256(raw)
-	var found int
-	err = db.QueryRowContext(ctx, `SELECT 1 FROM account_trusted_devices
+	err = db.QueryRowContext(ctx, `SELECT id, device_name FROM account_trusted_devices
 		WHERE account_id = ? AND purpose = 'game' AND token_hash = ? AND expires_at > ?`,
-		acc.ID, tokenHash[:], trustedDeviceNow().Unix()).Scan(&found)
+		acc.ID, tokenHash[:], trustedDeviceNow().Unix()).Scan(&device.id, &device.name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return trustedDeviceRef{}, false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return trustedDeviceRef{}, false, err
+	}
+	return device, true, nil
 }
 
 // renewTrustedDevice gives the device named by token a new token and a new expiry, which is exactly one full

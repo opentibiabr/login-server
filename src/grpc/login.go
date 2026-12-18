@@ -42,7 +42,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}
 
-	verification, err := acc.VerifyLoginSecondFactorWithPolicy(ctx, ls.DB, in.Token, in.TrustedDeviceToken, in.RenewTrustedDevice, ls.AuthenticatorEncryptionKey, ls.testGodLoginPolicy)
+	verification, err := acc.VerifyLoginSecondFactorWithPolicy(ctx, ls.DB, in.Token, in.TrustedDeviceToken, in.RenewTrustedDevice, in.ClientIp, ls.AuthenticatorEncryptionKey, ls.testGodLoginPolicy)
 	if err != nil {
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}

@@ -21,7 +21,7 @@ import (
 
 const (
 	renewPolicySelect = `SELECT game_mode FROM account_device_policies WHERE account_id = ?`
-	renewDeviceSelect = `SELECT 1 FROM account_trusted_devices
+	renewDeviceSelect = `SELECT id, device_name FROM account_trusted_devices
 		WHERE account_id = ? AND purpose = 'game' AND token_hash = ? AND expires_at > ?`
 	renewDeviceUpdate = `UPDATE account_trusted_devices
 		SET token_hash = ?, last_used_at = ?, expires_at = ?
@@ -34,6 +34,13 @@ const (
 		WHERE account_id = ? AND last_used_step = ?`
 	purposeSelect = `SELECT last_used_purpose, last_used_at
 		FROM account_authenticators WHERE account_id = ?`
+	eventInsert = `INSERT INTO account_trusted_device_events
+		(account_id, device_id, device_name, event, ip, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`
+
+	renewTestDeviceID   = int64(7)
+	renewTestDeviceName = "Home PC"
+	renewTestClientIP   = "203.0.113.9"
 
 	renewTestKeyBytes = "0123456789abcdef0123456789abcdef"
 	renewTestSecret   = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
@@ -86,11 +93,22 @@ func (f *renewalFixture) expectRenewableLookup(mode string, deviceFound bool) {
 	if mode != "open" && mode != "locked" {
 		return
 	}
-	rows := sqlmock.NewRows([]string{"1"})
+	rows := sqlmock.NewRows([]string{"id", "device_name"})
 	if deviceFound {
-		rows.AddRow(1)
+		rows.AddRow(renewTestDeviceID, renewTestDeviceName)
 	}
 	f.mock.ExpectQuery(regexp.QuoteMeta(renewDeviceSelect)).WithArgs(uint32(42), f.tokenHash[:], f.now.Unix()).WillReturnRows(rows)
+}
+
+// expectEvent is the row queued for the owner's security e-mail about this renewal.
+func (f *renewalFixture) expectEvent(event string, err error) {
+	exec := f.mock.ExpectExec(regexp.QuoteMeta(eventInsert)).
+		WithArgs(uint32(42), renewTestDeviceID, renewTestDeviceName, event, renewTestClientIP, f.now.Unix())
+	if err != nil {
+		exec.WillReturnError(err)
+		return
+	}
+	exec.WillReturnResult(sqlmock.NewResult(1, 1))
 }
 
 func (f *renewalFixture) expectCodeAccepted() {
@@ -146,7 +164,7 @@ func (f *renewalFixture) expectRenewalTransaction(mode string, affected int64) {
 }
 
 func (f *renewalFixture) verify(code string, renew bool) (SecondFactorVerification, error) {
-	return (&Account{ID: 42, Type: 1}).VerifyLoginSecondFactorRenewing(context.Background(), f.db, code, f.token, renew, f.key)
+	return (&Account{ID: 42, Type: 1}).VerifyLoginSecondFactorRenewing(context.Background(), f.db, code, f.token, renew, renewTestClientIP, f.key)
 }
 
 func TestRenewalWithFreshCodeReplacesTheTokenOfTheSameDeviceForAFullDuration(t *testing.T) {
@@ -158,6 +176,7 @@ func TestRenewalWithFreshCodeReplacesTheTokenOfTheSameDeviceForAFullDuration(t *
 			f.expectCodeAccepted()
 			f.expectRenewalTransaction(mode, 1)
 			f.expectPurpose("game_device_renew", nil)
+			f.expectEvent("renewed", nil)
 
 			verification, err := f.verify(f.code, true)
 
@@ -183,6 +202,7 @@ func TestRenewalStoresOnlyTheHashOfTheNewToken(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	f.mock.ExpectCommit()
 	f.expectPurpose("game_device_renew", nil)
+	f.expectEvent("renewed", nil)
 
 	verification, err := f.verify(f.code, true)
 
@@ -200,6 +220,7 @@ func TestRenewalWithWrongCodeCountsTheFailureAndKeepsTheDeviceToken(t *testing.T
 	f.expectAuthenticator(nil)
 	f.expectRenewableLookup("open", true)
 	f.expectFailureRecorded()
+	f.expectEvent("failed_code", nil)
 	f.expectNothingMore()
 
 	verification, err := f.verify("000000", true)
@@ -243,6 +264,8 @@ func TestRenewalWhileTheAccountIsCodeBlockedIsAPlainTrustedLogin(t *testing.T) {
 	f := newRenewalFixture(t)
 	f.mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).
 		WillReturnRows(authenticatorRow(f.envelope, nil, f.now.Unix()+30))
+	f.expectRenewableLookup("open", true)
+	f.expectEvent("blocked", nil)
 	f.expectPlainRotation("open")
 
 	verification, err := f.verify(f.code, true)
@@ -258,6 +281,7 @@ func TestRenewalWhileBlockedWithAnUnusableDeviceStillAsksForACode(t *testing.T) 
 	f := newRenewalFixture(t)
 	f.mock.ExpectQuery(regexp.QuoteMeta(authenticatorSelect)).WithArgs(uint32(42)).
 		WillReturnRows(authenticatorRow(f.envelope, nil, f.now.Unix()+30))
+	f.expectRenewableLookup("disabled", false)
 	expectGameDevicePolicy(f.mock, "disabled", nil)
 	f.mock.ExpectRollback()
 
@@ -274,6 +298,7 @@ func TestRenewalRefusesAReplayedCodeAndKeepsTheDeviceToken(t *testing.T) {
 	f.expectRenewableLookup("open", true)
 	f.mock.ExpectQuery(regexp.QuoteMeta(purposeSelect)).WithArgs(uint32(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"last_used_purpose", "last_used_at"}).AddRow("change_password", f.now.Unix()-40))
+	f.expectEvent("failed_code", nil)
 	f.expectNothingMore()
 
 	verification, err := f.verify(f.code, true)
@@ -354,6 +379,7 @@ func TestRenewalContinuesAsACodeLoginWhenTheDeviceVanishedAfterTheCode(t *testin
 	f.expectCodeAccepted()
 	f.expectRenewalTransaction("open", 0)
 	f.expectPurpose("game_login", nil)
+	f.expectEvent("renew_error", nil)
 
 	verification, err := f.verify(f.code, true)
 
@@ -371,6 +397,7 @@ func TestRenewalContinuesAsACodeLoginWhenTheRenewalWriteFails(t *testing.T) {
 	f.expectCodeAccepted()
 	f.mock.ExpectBegin().WillReturnError(errors.New("storage unavailable"))
 	f.expectPurpose("game_login", nil)
+	f.expectEvent("renew_error", nil)
 
 	verification, err := f.verify(f.code, true)
 
@@ -388,6 +415,7 @@ func TestRenewalDoesNotExtendADeviceWhenTheLockedPolicyChangesToDisabled(t *test
 	expectGameDevicePolicy(f.mock, "disabled", nil)
 	f.mock.ExpectRollback()
 	f.expectPurpose("game_login", nil)
+	f.expectEvent("renew_error", nil)
 
 	verification, err := f.verify(f.code, true)
 

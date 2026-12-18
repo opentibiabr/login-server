@@ -51,7 +51,7 @@ func TestTestGodLoginSecondFactorBypassesOnlyExactGod(t *testing.T) {
 					}
 				}
 				verification, err := (&Account{ID: 42, Type: accountType}).VerifyLoginSecondFactorWithPolicy(
-					context.Background(), db, "", "", false, "", policy)
+					context.Background(), db, "", "", false, "", "", policy)
 				switch {
 				case accountType == accountTypeGod || (!enrolled && accountType < accountTypeGameMaster):
 					assert.NoError(t, err)
@@ -89,7 +89,7 @@ func TestTestGodLoginDefaultPolicyKeepsGodStrict(t *testing.T) {
 func TestTestGodLoginPolicyDoesNotManufactureSecondFactorProof(t *testing.T) {
 	db, mock := newAuthenticatorMock(t)
 	verification, err := (&Account{ID: 42, Type: accountTypeGod}).VerifyLoginSecondFactorWithPolicy(
-		context.Background(), db, "invalid-totp", "invalid-trusted-device", false, "", testGodLoginPolicy(t))
+		context.Background(), db, "invalid-totp", "invalid-trusted-device", false, "", "", testGodLoginPolicy(t))
 	require.NoError(t, err)
 	assert.Equal(t, SecondFactorVerification{}, verification)
 	assert.NoError(t, mock.ExpectationsWereMet())
@@ -104,7 +104,7 @@ func TestTestGodLoginPolicyPreservesNilInputs(t *testing.T) {
 	}{
 		{nil, db}, {&Account{ID: 42, Type: accountTypeGod}, nil},
 	} {
-		_, err := test.account.VerifyLoginSecondFactorWithPolicy(context.Background(), test.db, "", "", false, "", policy)
+		_, err := test.account.VerifyLoginSecondFactorWithPolicy(context.Background(), test.db, "", "", false, "", "", policy)
 		assertPublicError(t, err, serviceerrors.CodeAuthenticatorDataUnavailable, "AUTHENTICATOR_DATA_UNAVAILABLE")
 	}
 }

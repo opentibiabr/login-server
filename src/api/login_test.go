@@ -485,6 +485,7 @@ func Test_loginHandlerReturnsSessionFlowVariants(t *testing.T) {
 					assert.True(t, loginService.request.GetTrustDevice())
 					assert.True(t, loginService.request.GetRenewTrustedDevice())
 					assert.Equal(t, "OTClient (Windows)", loginService.request.GetDeviceName())
+					assert.Equal(t, "192.0.2.1", loginService.request.GetClientIp(), "a direct peer is the client address")
 					tt.assertions(t, payload)
 				})
 			}

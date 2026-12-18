@@ -122,6 +122,7 @@ func (_api *Api) login(c *gin.Context) {
 				TrustDevice:        trustDevice,
 				DeviceName:         deviceName,
 				RenewTrustedDevice: renewTrustedDevice,
+				ClientIp:           _api.clientAddress(c),
 			},
 		)
 
@@ -177,6 +178,14 @@ func (api *Api) trustDeviceAllowed(ctx context.Context, payload models.RequestPa
 		}
 	}
 	return &allowed
+}
+
+// clientAddress is the address the player connected from, as far as the trusted proxies vouch for it.
+func (api *Api) clientAddress(c *gin.Context) string {
+	if api == nil || c == nil {
+		return ""
+	}
+	return api.trustedProxies.clientAddress(c.Request)
 }
 
 func (api *Api) hasIncompatibleAuthType() bool {

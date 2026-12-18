@@ -39,13 +39,15 @@ type SecondFactorVerification struct {
 }
 
 func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, token, trustedDeviceToken, encodedKey string) (SecondFactorVerification, error) {
-	return acc.VerifyLoginSecondFactorRenewing(ctx, db, token, trustedDeviceToken, false, encodedKey)
+	return acc.VerifyLoginSecondFactorRenewing(ctx, db, token, trustedDeviceToken, false, "", encodedKey)
 }
 
 // VerifyLoginSecondFactorRenewing is VerifyLoginSecondFactor for a login that may ask to renew its remembered device.
 // A renewal is honored only for a valid game device while the policy allows devices; it then needs a fresh code,
 // verified like any other, before the device is touched. In every other case it behaves like a plain login.
-func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql.DB, token, trustedDeviceToken string, renew bool, encodedKey string) (SecondFactorVerification, error) {
+// Every renewal attempt of a valid device (renewed, wrong or reused code, blocked authenticator, accepted code without a
+// renewal) is queued for the owner's security e-mail with clientIP, best effort.
+func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql.DB, token, trustedDeviceToken string, renew bool, clientIP, encodedKey string) (SecondFactorVerification, error) {
 	verification := SecondFactorVerification{}
 	if acc == nil || db == nil {
 		return verification, serviceerrors.LoginService(
@@ -81,13 +83,22 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 
 	now := authenticatorNow().Unix()
 	renewing := false
+	var renewDevice trustedDeviceRef
 	if trustedDeviceToken != "" {
 		// A renewal needs a code that can be checked. Without one, or while the account is blocked, the request is a
 		// plain trusted login, so asking to renew never locks the remembered device out.
-		if renew && token != "" && entry.blockedUntil <= now {
+		if renew && token != "" {
 			// Looking is not touching: the device stays as it is until the code has been accepted.
-			valid, lookupErr := acc.trustedDeviceRenewable(ctx, db, trustedDeviceToken)
-			renewing = lookupErr == nil && valid
+			device, valid, lookupErr := acc.trustedDeviceRenewable(ctx, db, trustedDeviceToken)
+			if lookupErr == nil && valid {
+				if entry.blockedUntil <= now {
+					renewing = true
+					renewDevice = device
+				} else {
+					// The code is not even looked at, but the owner still hears that the device asked.
+					recordTrustedDeviceEvent(db, acc.ID, device, trustedDeviceEventBlocked, clientIP, now)
+				}
+			}
 		}
 		if !renewing {
 			replacement, expiresAt, valid, trustedErr := acc.RotateTrustedDevice(ctx, db, trustedDeviceToken)
@@ -114,13 +125,21 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 
 	matchedStep, ok := authenticator.MatchingStep(secret, token, now)
 	if !ok {
-		if err := recordAuthenticatorFailure(ctx, db, acc.ID, now); err != nil {
-			return verification, classifyAuthenticatorDataError(err)
+		failureErr := recordAuthenticatorFailure(ctx, db, acc.ID, now)
+		if renewing {
+			recordTrustedDeviceEvent(db, acc.ID, renewDevice, trustedDeviceEventFailedCode, clientIP, now)
+		}
+		if failureErr != nil {
+			return verification, classifyAuthenticatorDataError(failureErr)
 		}
 		return verification, serviceerrors.AuthenticatorRequired()
 	}
 	if entry.lastUsedStep.Valid && matchedStep <= entry.lastUsedStep.Int64 {
-		return verification, serviceerrors.WithNotice(serviceerrors.AuthenticatorRequired(), replayedCodeNotice(ctx, db, acc.ID, now))
+		notice := replayedCodeNotice(ctx, db, acc.ID, now)
+		if renewing {
+			recordTrustedDeviceEvent(db, acc.ID, renewDevice, trustedDeviceEventFailedCode, clientIP, now)
+		}
+		return verification, serviceerrors.WithNotice(serviceerrors.AuthenticatorRequired(), notice)
 	}
 
 	result, err := db.ExecContext(ctx, `UPDATE account_authenticators
@@ -135,24 +154,37 @@ func (acc *Account) VerifyLoginSecondFactorRenewing(ctx context.Context, db *sql
 		return verification, classifyAuthenticatorDataError(err)
 	}
 	if affected != 1 {
+		// Another login spent the same code first: for the owner this is a reused code.
+		if renewing {
+			recordTrustedDeviceEvent(db, acc.ID, renewDevice, trustedDeviceEventFailedCode, clientIP, now)
+		}
 		return verification, serviceerrors.AuthenticatorRequired()
 	}
 
 	verification.VerifiedWithAuthenticator = true
 	purpose := purposeGameLogin
+	event := ""
 	if renewing {
 		replacement, expiresAt, renewed, renewErr := acc.renewTrustedDevice(ctx, db, trustedDeviceToken)
 		switch {
 		case renewErr != nil:
 			// The code is spent and proves the owner, so the login goes on; the device keeps its old token.
 			logger.Warn(fmt.Sprintf("Trusted device renewal failed for account %d: %v", acc.ID, renewErr))
+			event = trustedDeviceEventRenewError
 		case renewed:
 			verification.TrustedDeviceToken = replacement
 			verification.TrustedDeviceExpiresAt = expiresAt
 			purpose = purposeGameDeviceRenew
+			event = trustedDeviceEventRenewed
+		default:
+			// Removed, or devices disabled, between the lookup and the renewal.
+			event = trustedDeviceEventRenewError
 		}
 	}
 	recordAuthenticatorPurpose(ctx, db, acc.ID, matchedStep, purpose, now)
+	if event != "" {
+		recordTrustedDeviceEvent(db, acc.ID, renewDevice, event, clientIP, now)
+	}
 	return verification, nil
 }
 

@@ -17,6 +17,8 @@ message LoginRequest {
     bool trust_device = 6;
     string device_name = 7;
     bool renew_trusted_device = 8;
+    // The player's address as the HTTP API saw it, for the owner's security e-mails. Never used to authenticate.
+    string client_ip = 9;
 }
 
 message LoginResponse {

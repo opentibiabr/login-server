@@ -38,7 +38,7 @@ func renewalLoginFixture(t *testing.T) (*GrpcServer, sqlmock.Sqlmock, *login_pro
 
 	in := &login_proto_messages.LoginRequest{
 		Email: "player@example.invalid", Password: "fixture-password", Token: code,
-		TrustedDeviceToken: base64.RawURLEncoding.EncodeToString(raw), RenewTrustedDevice: true,
+		TrustedDeviceToken: base64.RawURLEncoding.EncodeToString(raw), RenewTrustedDevice: true, ClientIp: "198.51.100.23",
 	}
 	expectAccountCredentials(mock, in, 42, 1)
 	mock.ExpectQuery(`SELECT id, name, level, sex, vocation`).WillReturnRows(ownedCharacterRows().AddRow(5001, "Zulu", 100, 1, 4, 128, 1, 2, 3, 4, 0, 123))
@@ -50,8 +50,8 @@ func renewalLoginFixture(t *testing.T) (*GrpcServer, sqlmock.Sqlmock, *login_pro
 func expectRenewableDevice(mock sqlmock.Sqlmock, hash [sha256.Size]byte) {
 	mock.ExpectQuery("SELECT game_mode FROM account_device_policies WHERE account_id = \\?").WithArgs(uint32(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"game_mode"}).AddRow("locked"))
-	mock.ExpectQuery("SELECT 1 FROM account_trusted_devices").WithArgs(uint32(42), hash[:], sqlmock.AnyArg()).
-		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery("SELECT id, device_name FROM account_trusted_devices").WithArgs(uint32(42), hash[:], sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "device_name"}).AddRow(int64(7), "Home PC"))
 }
 
 func TestLoginRenewsTheRememberedDeviceWithAFreshCodeAndOpensASession(t *testing.T) {
@@ -71,6 +71,9 @@ func TestLoginRenewsTheRememberedDeviceWithAFreshCodeAndOpensASession(t *testing
 	mock.ExpectCommit()
 	mock.ExpectExec("UPDATE account_authenticators").WithArgs("game_device_renew", sqlmock.AnyArg(), uint32(42), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("INSERT INTO account_trusted_device_events").
+		WithArgs(uint32(42), int64(7), "Home PC", "renewed", "198.51.100.23", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
 	sessionHash := &spySessionHash{}
 	mock.ExpectExec("INSERT INTO `account_sessions`").WithArgs(sessionHash, uint32(42), sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -98,6 +101,9 @@ func TestLoginRenewalWithAWrongCodeAnswersTheChallengeAndOpensNoSession(t *testi
 	mock.ExpectExec("UPDATE account_authenticators").WithArgs(uint32(1), int64(0), uint32(42)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
+	mock.ExpectExec("INSERT INTO account_trusted_device_events").
+		WithArgs(uint32(42), int64(7), "Home PC", "failed_code", "198.51.100.23", sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	response, err := ls.Login(context.Background(), in)
 

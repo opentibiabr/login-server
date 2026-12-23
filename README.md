@@ -60,6 +60,7 @@ You can also download our docker image and apply the environment variables to yo
 |`SERVER_PATH`        | game server folder. Logins read its `config.lua` each time (`serverName`, `worldType`). After one good read, a later failure (unreadable, missing or without `serverName`) keeps the last good values and is logged as an error |
 |`SERVER_PORT`        | `game server game port`              |
 |`VOCATIONS`          | `game vocation list csv (a,b,c)`     |
+|`WORLDS_FILE`        | JSON file with additional worlds that share the accounts, see [Several worlds](#several-worlds); empty by default |
 
 HTTP login aliases `/`, `/login`, and `/login.php` separate authentication traffic
 from the public `cacheinfo`, `news`, `newsviewed`, `eventschedule`, and
@@ -82,6 +83,33 @@ seconds, including slow bodies that begin while capacity is available.
 
 **Build**  
 `RUN go build -o TARGET_NAME ./src/`
+
+## Several worlds
+
+One login-server can list several worlds for the same account. The `SERVER_*` and `MYSQL_*` variables keep describing the
+main world, whose schema owns the accounts, sessions and authenticators. `WORLDS_FILE` adds the others:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Second World",
+    "ip": "127.0.0.1",
+    "port": 7272,
+    "location": "BRA",
+    "database": "canary_second",
+    "worldType": "no-pvp"
+  }
+]
+```
+
+- `id` 0 is the main world. `name` must be the `serverName` of that world, and `worldType` its `worldType`.
+- `database` is a schema of the same database server, read with the `MYSQL_*` user. It needs `SELECT` on the `players` table
+  of that schema (and on `account_livestream_spy_targets` and `active_livestream_casters` when those lists are used).
+- The `account_id` of a character in every schema is an id of the main `accounts` table.
+- The file is read at startup. An invalid file stops the login-server; a world whose schema cannot be read during a login is
+  left out of that response and logged, so the other worlds stay available.
+- The boosted creatures and the event schedule are the ones of the main world.
 
 ## Account passwords
 

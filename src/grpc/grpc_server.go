@@ -22,6 +22,8 @@ type GrpcServer struct {
 	AuthenticatorEncryptionKey string
 	// Passwords verifies account passwords; nil uses the defaults, which never rewrite a stored value.
 	Passwords *passwords.Hasher
+	// Worlds are the additional worlds that share the accounts; empty in a single-world deployment.
+	Worlds []configs.World
 	login_proto_messages.LoginServiceServer
 	server.ServerInterface
 }
@@ -30,6 +32,7 @@ func Initialize(gConfigs configs.GlobalConfigs) *GrpcServer {
 	var ls GrpcServer
 
 	ls.DB = database.PullConnection(gConfigs)
+	ls.Worlds = gConfigs.Worlds
 	ls.AuthenticatorEncryptionKey = gConfigs.LoginServerConfigs.Authenticator.EncryptionKey
 	rehash, concurrency := configs.GetLoginPasswordRehash(), configs.GetLoginPasswordHashConcurrency()
 	ls.Passwords = passwords.NewHasher(concurrency, rehash)

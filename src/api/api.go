@@ -33,6 +33,7 @@ type Api struct {
 	CorePath          string
 	LuaConfigManager  *configs.LuaConfigManager
 	trustedProxies    trustedProxySet
+	worlds            []configs.World
 }
 
 func Initialize(gConfigs configs.GlobalConfigs) *Api {
@@ -40,6 +41,7 @@ func Initialize(gConfigs configs.GlobalConfigs) *Api {
 	var err error
 
 	_api.DB = database.PullConnection(gConfigs)
+	_api.worlds = gConfigs.Worlds
 
 	ipLimiter := &limiter.IPRateLimiter{
 		Visitors: make(map[string]*limiter.Visitor),

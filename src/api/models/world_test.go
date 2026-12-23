@@ -231,3 +231,22 @@ func Test_buildWorldMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadWorldsFromMessageUsesThePvpTypeOfAdditionalWorlds(t *testing.T) {
+	t.Setenv(configs.EnvServerPathKey, "")
+	t.Setenv(configs.EnvServerPvpTypeKey, "retro-pvp")
+
+	additional := configs.World{ID: 1, Name: "Second", IP: "10.0.0.2", Port: 7272, WorldType: "no-pvp"}
+	messages := append(BuildWorldsMessage(configs.GameServerConfigs{Name: "Main"}), BuildAdditionalWorldMessage(additional))
+	worlds := LoadWorldsFromMessage(messages, additional)
+
+	if len(worlds) != 2 {
+		t.Fatalf("expected 2 worlds, got %d", len(worlds))
+	}
+	if worlds[0].PvpType != configs.PvpTypeRetroOpen || worlds[1].PvpType != configs.PvpTypeOptional {
+		t.Errorf("pvptypes = %d, %d", worlds[0].PvpType, worlds[1].PvpType)
+	}
+	if worlds[1].ID != 1 || worlds[1].Name != "Second" || worlds[1].ExternalPortProtected != 7272 {
+		t.Errorf("unexpected additional world: %+v", worlds[1])
+	}
+}

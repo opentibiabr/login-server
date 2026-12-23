@@ -21,6 +21,11 @@ var ErrLivestreamSpyTargetsUnavailable = errors.New("livestream spy target table
 // LoadLivestreamSpyTargets adds saved targets to the login list without treating
 // them as owned characters or changing the account's session metadata.
 func LoadLivestreamSpyTargets(ctx context.Context, db *sql.DB, acc *Account) ([]*login_proto_messages.Character, error) {
+	return LoadWorldLivestreamSpyTargets(ctx, db, acc, configs.World{ID: configs.MainWorldID})
+}
+
+// LoadWorldLivestreamSpyTargets loads the saved targets of a world, from the schema of that world.
+func LoadWorldLivestreamSpyTargets(ctx context.Context, db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
 	if acc == nil {
 		return nil, livestreamSpyListError(errors.New("account is nil"))
 	}
@@ -34,15 +39,15 @@ func LoadLivestreamSpyTargets(ctx context.Context, db *sql.DB, acc *Account) ([]
 		ctx = context.Background()
 	}
 
-	const query = `
+	query := `
 		SELECT p.name, p.level, p.sex, p.vocation, p.looktype, p.lookhead, p.lookbody,
 			p.looklegs, p.lookfeet, p.lookaddons, p.lastlogin
-		FROM account_livestream_spy_targets st
-		INNER JOIN players p ON p.id = st.target_id
+		FROM ` + worldTable(world, "account_livestream_spy_targets") + ` st
+		INNER JOIN ` + worldTable(world, "players") + ` p ON p.id = st.target_id
 		INNER JOIN accounts a ON a.id = st.account_id
 		WHERE st.account_id = ? AND a.type = 6 AND p.deletion = 0
 			AND NOT EXISTS (
-				SELECT 1 FROM players owned
+				SELECT 1 FROM ` + worldTable(world, "players") + ` owned
 				WHERE owned.account_id = st.account_id
 					AND owned.name = CONCAT('Spy: ', p.name)
 			)
@@ -60,7 +65,7 @@ func LoadLivestreamSpyTargets(ctx context.Context, db *sql.DB, acc *Account) ([]
 	targets := make([]*login_proto_messages.Character, 0)
 	for rows.Next() {
 		target := login_proto_messages.Character{
-			WorldId: 0,
+			WorldId: world.ID,
 			Info:    &login_proto_messages.CharacterInfo{},
 			Outfit:  &login_proto_messages.CharacterOutfit{},
 		}

@@ -19,6 +19,8 @@ type GlobalConfigs struct {
 	DBConfigs          DBConfigs
 	GameServerConfigs  GameServerConfigs
 	LoginServerConfigs LoginServerConfigs
+	// Worlds are the additional worlds of WORLDS_FILE; empty in a single-world deployment.
+	Worlds []World
 }
 
 // LuaConfigManager is a structure that manages configurations loaded from a Lua file.

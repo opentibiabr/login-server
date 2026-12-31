@@ -13,7 +13,7 @@ const validWorlds = `[{"id":1,"name":"Second","ip":"10.0.0.1","port":7272,"locat
 
 func TestLoadWorldsWithoutFileKeepsTheMainWorldOnly(t *testing.T) {
 	t.Setenv(EnvWorldsFileKey, "")
-	worlds, err := LoadWorlds("Main")
+	worlds, err := LoadWorlds("Main", "canary")
 	require.NoError(t, err)
 	assert.Empty(t, worlds)
 }
@@ -23,7 +23,7 @@ func TestLoadWorldsReadsTheFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(validWorlds), 0o600))
 	t.Setenv(EnvWorldsFileKey, path)
 
-	worlds, err := LoadWorlds("Main")
+	worlds, err := LoadWorlds("Main", "canary")
 	require.NoError(t, err)
 	require.Len(t, worlds, 1)
 	assert.Equal(t, World{ID: 1, Name: "Second", IP: "10.0.0.1", Port: 7272, Location: "BRA", Database: "canary-w2", WorldType: "no-pvp"}, worlds[0])
@@ -32,7 +32,7 @@ func TestLoadWorldsReadsTheFile(t *testing.T) {
 
 func TestLoadWorldsReportsAMissingFile(t *testing.T) {
 	t.Setenv(EnvWorldsFileKey, filepath.Join(t.TempDir(), "absent.json"))
-	_, err := LoadWorlds("Main")
+	_, err := LoadWorlds("Main", "canary")
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -52,18 +52,19 @@ func TestParseWorldsRejectsInvalidEntries(t *testing.T) {
 		"empty ip":           `[` + entry("1", "Second", "", "7272", "w2", "pvp") + `]`,
 		"port out of range":  `[` + entry("1", "Second", "10.0.0.1", "70000", "w2", "pvp") + `]`,
 		"unsafe schema name": `[` + entry("1", "Second", "10.0.0.1", "7272", "w2`.`x", "pvp") + `]`,
+		"main schema":        `[` + entry("1", "Second", "10.0.0.1", "7272", "canary", "pvp") + `]`,
 		"empty schema name":  `[` + entry("1", "Second", "10.0.0.1", "7272", "", "pvp") + `]`,
 		"repeated schema":    `[` + valid + `,` + entry("2", "Third", "10.0.0.1", "7373", "w2", "pvp") + `]`,
 		"unknown world type": `[` + entry("1", "Second", "10.0.0.1", "7272", "w2", "chaos") + `]`,
 	}
 	for name, content := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := parseWorlds([]byte(content), "Main")
+			_, err := parseWorlds([]byte(content), "Main", "canary")
 			assert.Error(t, err)
 		})
 	}
 
-	worlds, err := parseWorlds([]byte(`[`+valid+`]`), "Main")
+	worlds, err := parseWorlds([]byte(`[`+valid+`]`), "Main", "canary")
 	require.NoError(t, err)
 	assert.Len(t, worlds, 1)
 }

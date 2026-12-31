@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/opentibiabr/login-server/src/configs"
+	"github.com/opentibiabr/login-server/src/database"
 	"github.com/opentibiabr/login-server/src/grpc/login_proto_messages"
+	"github.com/opentibiabr/login-server/src/serviceerrors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +26,7 @@ func TestLoginListsTheCharactersOfEveryWorld(t *testing.T) {
 	owned := ownedCharacterRows().AddRow(7, "Main Knight", 100, 1, 4, 128, 1, 2, 3, 4, 0, 1700000000)
 	server, mock, in := spyLoginFixture(t, 1, owned, true)
 	server.Worlds = additionalWorldsFixture()
+	mock.MatchExpectationsInOrder(false)
 	mock.ExpectQuery("from `canary_w2`.players where account_id = \"42\"").
 		WillReturnRows(ownedCharacterRows().AddRow(100000001, "Second Druid", 8, 0, 2, 136, 1, 2, 3, 4, 0, 1800000000)).RowsWillBeClosed()
 	mock.ExpectQuery("from `canary_w3`.players where account_id = \"42\"").WillReturnError(errors.New("schema under maintenance"))
@@ -66,5 +70,60 @@ func TestLivestreamLoginListsTheCastersOfEveryWorld(t *testing.T) {
 	require.Len(t, response.GetPlayData().GetCharacters(), 1)
 	assert.Equal(t, uint32(1), response.GetPlayData().GetCharacters()[0].GetWorldId())
 	assert.Len(t, response.GetPlayData().GetWorlds(), 2)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestLoginLeavesOutAWorldThatDoesNotAnswer(t *testing.T) {
+	previous := database.WorldTimeout
+	database.WorldTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { database.WorldTimeout = previous })
+	server, mock, in := spyLoginFixture(t, 1, ownedCharacterRows().AddRow(7, "Main Knight", 100, 1, 4, 128, 1, 2, 3, 4, 0, 1700000000), true)
+	server.Worlds = additionalWorldsFixture()[:1]
+	mock.MatchExpectationsInOrder(false)
+	mock.ExpectQuery("from `canary_w2`.players where account_id = \"42\"").WillDelayFor(time.Minute).WillReturnRows(ownedCharacterRows())
+	expectSpyNormalSession(mock)
+
+	response, err := server.Login(context.Background(), in)
+	require.NoError(t, err)
+	require.Nil(t, response.GetError())
+	assert.Len(t, response.GetPlayData().GetCharacters(), 1)
+	assert.Len(t, response.GetPlayData().GetWorlds(), 1)
+}
+
+func TestLoginRequiresAnAuthenticatorForStaffOfAnotherWorld(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	in := &login_proto_messages.LoginRequest{Email: "staff@example.invalid", Password: "fixture-password"}
+	expectAccountCredentials(mock, in, 42, 1)
+	mock.ExpectQuery("from players where account_id = \"42\"").WillReturnRows(ownedCharacterRows())
+	mock.ExpectQuery("from `canary_w2`.players where account_id = \"42\"").
+		WillReturnRows(ownedCharacterRows().AddRow(10000001, "Second Gamemaster", 8, 0, 2, 136, 1, 2, 3, 4, 0, 1800000000))
+	mock.ExpectQuery("FROM account_authenticators").WithArgs(uint32(42)).WillReturnRows(sqlmock.NewRows([]string{"secret_encrypted"}))
+	mock.ExpectQuery("SELECT 1 FROM players").WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	mock.ExpectQuery("SELECT 1 FROM `canary_w2`.players").WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+
+	response, err := (&GrpcServer{DB: db, Worlds: additionalWorldsFixture()[:1]}).Login(context.Background(), in)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(serviceerrors.StaffAuthenticatorRequired().Code), response.GetError().GetCode())
+	assert.Nil(t, response.GetSession())
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestLivestreamLoginWorksWithoutTheCastersOfTheMainWorld(t *testing.T) {
+	t.Setenv("VOCATIONS", "None,Sorcerer,Druid,Paladin,Knight")
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery("FROM players p INNER JOIN active_livestream_casters lc").WillReturnError(errors.New("table is missing"))
+	mock.ExpectQuery("FROM `canary_w2`.players p INNER JOIN `canary_w2`.active_livestream_casters lc").
+		WillReturnRows(sqlmock.NewRows(livestreamCasterColumns()).AddRow("Second Caster", 50, 1, 4, 128, 1, 2, 3, 4, 0, 1))
+
+	response, err := (&GrpcServer{DB: db, Worlds: additionalWorldsFixture()[:1]}).Login(context.Background(), &login_proto_messages.LoginRequest{Email: "@livestream"})
+	require.NoError(t, err)
+	require.Nil(t, response.GetError())
+	assert.Len(t, response.GetPlayData().GetCharacters(), 1)
+	require.Len(t, response.GetPlayData().GetWorlds(), 1)
+	assert.Equal(t, uint32(1), response.GetPlayData().GetWorlds()[0].GetId())
 	assert.NoError(t, mock.ExpectationsWereMet())
 }

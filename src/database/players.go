@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,15 +13,15 @@ import (
 
 // LoadPlayers loads the characters of the account in the main world.
 func LoadPlayers(db *sql.DB, acc *Account) ([]*login_proto_messages.Character, error) {
-	return loadWorldPlayers(db, acc, configs.World{ID: configs.MainWorldID})
+	return loadWorldPlayers(context.Background(), db, acc, configs.World{ID: configs.MainWorldID})
 }
 
 // LoadWorldPlayers loads the characters of the account in an additional world, from the schema of that world.
-func LoadWorldPlayers(db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
-	return loadWorldPlayers(db, acc, world)
+func LoadWorldPlayers(ctx context.Context, db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
+	return loadWorldPlayers(ctx, db, acc, world)
 }
 
-func loadWorldPlayers(db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
+func loadWorldPlayers(ctx context.Context, db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
 	if db == nil {
 		return nil, serviceerrors.LoginService(
 			serviceerrors.CodeDatabaseUnavailable,
@@ -44,7 +45,7 @@ func loadWorldPlayers(db *sql.DB, acc *Account, world configs.World) ([]*login_p
 		worldTable(world, "players"), acc.ID,
 	)
 
-	rows, err := db.Query(statement)
+	rows, err := db.QueryContext(ctx, statement)
 	if err != nil {
 		return nil, serviceerrors.LoginService(
 			serviceerrors.CodeCharacterListLoadFailed,

@@ -107,8 +107,10 @@ main world, whose schema owns the accounts, sessions and authenticators. `WORLDS
 - `database` is a schema of the same database server, read with the `MYSQL_*` user. It needs `SELECT` on the `players` table
   of that schema (and on `account_livestream_spy_targets` and `active_livestream_casters` when those lists are used).
 - The `account_id` of a character in every schema is an id of the main `accounts` table.
-- The file is read at startup. An invalid file stops the login-server; a world whose schema cannot be read during a login is
-  left out of that response and logged, so the other worlds stay available.
+- The `id` of a character must not repeat in another schema, because the client uses it alone to keep the settings of each
+  character. Canary gives each additional world its own range of ids.
+- The file is read at startup. An invalid file stops the login-server; a world whose schema cannot be read within 3 seconds
+  during a login is left out of that response and logged, so the other worlds stay available.
 - The boosted creatures and the event schedule are the ones of the main world.
 
 ## Account passwords
@@ -139,7 +141,7 @@ After values have been rewritten, do not roll back to a version that only reads 
 
 ## Two-factor authentication
 
-The login endpoint accepts an optional six-digit `token` field. Accounts with a row in `account_authenticators` must provide a valid RFC 6238 TOTP code. Account types 4 and higher, and accounts that own a character that is not deleted with `players.group_id` 4 or higher, must enroll before they can log in; enrollment remains optional for other accounts. For an account without an authenticator, a failure to read its characters' groups refuses the login.
+The login endpoint accepts an optional six-digit `token` field. Accounts with a row in `account_authenticators` must provide a valid RFC 6238 TOTP code. Account types 4 and higher, and accounts that own a character that is not deleted with `players.group_id` 4 or higher in any world of the login, must enroll before they can log in; enrollment remains optional for other accounts. For an account without an authenticator, a failure to read its characters' groups refuses the login.
 
 The account website owns enrollment and stores the secret only after the player confirms the first code. The website and login server must use the same `AUTHENTICATOR_ENCRYPTION_KEY`. Generate it once with `openssl rand -base64 32`, store it outside the database, and do not rotate it without re-encrypting enrolled secrets.
 

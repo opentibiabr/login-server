@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/opentibiabr/login-server/src/authenticator"
+	"github.com/opentibiabr/login-server/src/configs"
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
 
@@ -37,7 +38,9 @@ type SecondFactorVerification struct {
 	TrustedDeviceExpiresAt    uint64
 }
 
-func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, token, trustedDeviceToken, encodedKey string) (SecondFactorVerification, error) {
+// VerifyLoginSecondFactor checks the authenticator of the account. additionalWorlds are the worlds listed in this login
+// besides the main one: a staff character in any of them also requires an authenticator.
+func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, token, trustedDeviceToken, encodedKey string, additionalWorlds ...configs.World) (SecondFactorVerification, error) {
 	verification := SecondFactorVerification{}
 	if acc == nil || db == nil {
 		return verification, serviceerrors.LoginService(
@@ -54,7 +57,7 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 	if errors.Is(err, sql.ErrNoRows) {
 		required := acc.IsAdmin()
 		if !required {
-			if required, err = acc.hasStaffCharacter(ctx, db); err != nil {
+			if required, err = acc.hasStaffCharacter(ctx, db, additionalWorlds); err != nil {
 				return verification, serviceerrors.LoginService(
 					serviceerrors.CodeAuthenticatorDataUnavailable,
 					"AUTHENTICATOR_DATA_UNAVAILABLE",
@@ -126,9 +129,22 @@ func (acc *Account) VerifyLoginSecondFactor(ctx context.Context, db *sql.DB, tok
 
 // hasStaffCharacter reports whether the account owns a character, not deleted, in a staff group. The account type does
 // not follow the character group, so a regular account can still own a staff character.
-func (acc *Account) hasStaffCharacter(ctx context.Context, db *sql.DB) (bool, error) {
+func (acc *Account) hasStaffCharacter(ctx context.Context, db *sql.DB, additionalWorlds []configs.World) (bool, error) {
+	found, err := acc.hasStaffCharacterInWorld(ctx, db, configs.World{ID: configs.MainWorldID})
+	for _, world := range additionalWorlds {
+		if found || err != nil {
+			break
+		}
+		worldCtx, cancel := context.WithTimeout(ctx, WorldTimeout)
+		found, err = acc.hasStaffCharacterInWorld(worldCtx, db, world)
+		cancel()
+	}
+	return found, err
+}
+
+func (acc *Account) hasStaffCharacterInWorld(ctx context.Context, db *sql.DB, world configs.World) (bool, error) {
 	var found int
-	err := db.QueryRowContext(ctx, `SELECT 1 FROM players
+	err := db.QueryRowContext(ctx, `SELECT 1 FROM `+worldTable(world, "players")+`
 		WHERE account_id = ? AND deletion = 0 AND group_id >= ? LIMIT 1`, acc.ID, playerGroupGameMaster).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

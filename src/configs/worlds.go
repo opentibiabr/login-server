@@ -43,7 +43,7 @@ var schemaNamePattern = regexp.MustCompile(`^[A-Za-z0-9_$-]{1,64}$`)
 
 // LoadWorlds reads the additional worlds. A file that is configured but invalid is an error: serving a login without the
 // characters of a world would look like lost characters to the players.
-func LoadWorlds(mainWorldName string) ([]World, error) {
+func LoadWorlds(mainWorldName, mainDatabase string) ([]World, error) {
 	path := strings.TrimSpace(GetEnvStr(EnvWorldsFileKey, ""))
 	if path == "" {
 		return nil, nil
@@ -54,14 +54,14 @@ func LoadWorlds(mainWorldName string) ([]World, error) {
 		return nil, fmt.Errorf("%s: %w", EnvWorldsFileKey, err)
 	}
 
-	worlds, err := parseWorlds(content, mainWorldName)
+	worlds, err := parseWorlds(content, mainWorldName, mainDatabase)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", EnvWorldsFileKey, path, err)
 	}
 	return worlds, nil
 }
 
-func parseWorlds(content []byte, mainWorldName string) ([]World, error) {
+func parseWorlds(content []byte, mainWorldName, mainDatabase string) ([]World, error) {
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	decoder.DisallowUnknownFields()
 
@@ -78,7 +78,7 @@ func parseWorlds(content []byte, mainWorldName string) ([]World, error) {
 
 	ids := map[uint32]bool{MainWorldID: true}
 	names := map[string]bool{normalizeWorldName(mainWorldName): true}
-	databases := map[string]bool{}
+	databases := map[string]bool{mainDatabase: true}
 	for index := range worlds {
 		world := &worlds[index]
 		world.Name = strings.TrimSpace(world.Name)

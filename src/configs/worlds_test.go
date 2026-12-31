@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const validWorlds = `[{"id":1,"name":"Second","ip":"10.0.0.1","port":7272,"location":"BRA","database":"canary_w2","worldType":"no-pvp"}]`
+const validWorlds = `[{"id":1,"name":"Second","ip":"10.0.0.1","port":7272,"location":"BRA","database":"canary-w2","worldType":"no-pvp"}]`
 
 func TestLoadWorldsWithoutFileKeepsTheMainWorldOnly(t *testing.T) {
 	t.Setenv(EnvWorldsFileKey, "")
@@ -26,7 +26,7 @@ func TestLoadWorldsReadsTheFile(t *testing.T) {
 	worlds, err := LoadWorlds("Main")
 	require.NoError(t, err)
 	require.Len(t, worlds, 1)
-	assert.Equal(t, World{ID: 1, Name: "Second", IP: "10.0.0.1", Port: 7272, Location: "BRA", Database: "canary_w2", WorldType: "no-pvp"}, worlds[0])
+	assert.Equal(t, World{ID: 1, Name: "Second", IP: "10.0.0.1", Port: 7272, Location: "BRA", Database: "canary-w2", WorldType: "no-pvp"}, worlds[0])
 	assert.Equal(t, PvpTypeOptional, worlds[0].PvpType())
 }
 

@@ -39,7 +39,7 @@ func (world World) PvpType() uint32 {
 	return code
 }
 
-var schemaNamePattern = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+var schemaNamePattern = regexp.MustCompile(`^[A-Za-z0-9_$-]{1,64}$`)
 
 // LoadWorlds reads the additional worlds. A file that is configured but invalid is an error: serving a login without the
 // characters of a world would look like lost characters to the players.

@@ -2,6 +2,7 @@ package grpc_login_server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 
@@ -39,7 +40,8 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}
 
-	verification, err := acc.VerifyLoginSecondFactor(ctx, ls.DB, in.Token, in.TrustedDeviceToken, ls.AuthenticatorEncryptionKey)
+	additional := ls.loadAdditionalWorlds(ctx, acc)
+	verification, err := acc.VerifyLoginSecondFactor(ctx, ls.DB, in.Token, in.TrustedDeviceToken, ls.AuthenticatorEncryptionKey, additional.worlds...)
 	if err != nil {
 		return buildLoginErrorResponse(err, acc.IsAdmin()), nil
 	}
@@ -53,6 +55,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 		}
 	}
 	characters = append(characters, spyTargets...)
+	characters = append(characters, additional.characters...)
 	if in.TrustDevice && verification.VerifiedWithAuthenticator {
 		trustedToken, expiresAt, issueErr := acc.IssueTrustedDevice(ctx, ls.DB, in.DeviceName)
 		if issueErr != nil {
@@ -76,7 +79,7 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 	res := login_proto_messages.LoginResponse{
 		PlayData: &login_proto_messages.PlayData{
 			Characters: characters,
-			Worlds:     models.BuildWorldsMessage(configs.GetGameServerConfigs()),
+			Worlds:     append(models.BuildWorldsMessage(configs.GetGameServerConfigs()), additional.messages...),
 		},
 		Session:                acc.GetGrpcSession(sessionKey, configs.GetLoginFreePremium()),
 		TrustedDeviceToken:     verification.TrustedDeviceToken,
@@ -89,6 +92,46 @@ func (ls *GrpcServer) Login(ctx context.Context, in *login_proto_messages.LoginR
 	}).Debug("processed")
 
 	return &res, nil
+}
+
+// additionalWorlds holds what a login lists from the worlds of WORLDS_FILE that could be read.
+type additionalWorlds struct {
+	worlds     []configs.World
+	messages   []*login_proto_messages.World
+	characters []*login_proto_messages.Character
+}
+
+// loadAdditionalWorlds leaves out a world whose schema cannot be read in time, so its maintenance does not stop the login
+// to the other worlds.
+func (ls *GrpcServer) loadAdditionalWorlds(ctx context.Context, acc *database.Account) additionalWorlds {
+	var additional additionalWorlds
+	for _, world := range ls.Worlds {
+		characters, err := loadAdditionalWorld(ctx, ls.DB, acc, world)
+		if err != nil {
+			logger.Error(fmt.Errorf("world %q omitted from the login of account %d: %w", world.Name, acc.ID, err))
+			continue
+		}
+		additional.worlds = append(additional.worlds, world)
+		additional.messages = append(additional.messages, models.BuildAdditionalWorldMessage(world))
+		additional.characters = append(additional.characters, characters...)
+	}
+	return additional
+}
+
+func loadAdditionalWorld(ctx context.Context, db *sql.DB, acc *database.Account, world configs.World) ([]*login_proto_messages.Character, error) {
+	ctx, cancel := context.WithTimeout(ctx, database.WorldTimeout)
+	defer cancel()
+
+	characters, err := database.LoadWorldPlayers(ctx, db, acc, world)
+	if err != nil {
+		return nil, err
+	}
+	spyTargets, err := database.LoadWorldLivestreamSpyTargets(ctx, db, acc, world)
+	if err != nil {
+		logger.Warn(fmt.Sprintf("Spy entries of world %q omitted for account %d (%v)", world.Name, acc.ID, err))
+		return characters, nil
+	}
+	return append(characters, spyTargets...), nil
 }
 
 func buildLoginErrorResponse(err error, includeAdminHint bool) *login_proto_messages.LoginResponse {
@@ -152,10 +195,29 @@ func (ls *GrpcServer) loginLivestream(ctx context.Context, password string) (*lo
 	characters, err := database.LoadLivestreamCasters(ctx, ls.DB)
 	if err != nil {
 		logger.Error(err)
-		if errors.Is(err, database.ErrLivestreamCastersUnavailable) {
-			return buildLivestreamUnavailableResponse(), nil
+		// With several worlds, the main one is left out like any other that cannot be read.
+		if len(ls.Worlds) == 0 {
+			if errors.Is(err, database.ErrLivestreamCastersUnavailable) {
+				return buildLivestreamUnavailableResponse(), nil
+			}
+			return nil, err
 		}
-		return nil, err
+	}
+
+	var worlds []*login_proto_messages.World
+	if err == nil {
+		worlds = models.BuildWorldsMessage(configs.GetGameServerConfigs())
+	}
+	for _, world := range ls.Worlds {
+		worldCtx, cancel := context.WithTimeout(ctx, database.WorldTimeout)
+		casters, err := database.LoadWorldLivestreamCasters(worldCtx, ls.DB, world)
+		cancel()
+		if err != nil {
+			logger.Error(fmt.Errorf("livestream casters of world %q omitted: %w", world.Name, err))
+			continue
+		}
+		characters = append(characters, casters...)
+		worlds = append(worlds, models.BuildAdditionalWorldMessage(world))
 	}
 
 	if len(characters) == 0 {
@@ -165,7 +227,7 @@ func (ls *GrpcServer) loginLivestream(ctx context.Context, password string) (*lo
 	return &login_proto_messages.LoginResponse{
 		PlayData: &login_proto_messages.PlayData{
 			Characters: characters,
-			Worlds:     models.BuildWorldsMessage(configs.GetGameServerConfigs()),
+			Worlds:     worlds,
 		},
 		Session: buildLivestreamSession(password),
 	}, nil

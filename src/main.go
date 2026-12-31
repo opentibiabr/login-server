@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -28,6 +29,14 @@ func main() {
 	}
 
 	gConfigs := configs.GetGlobalConfigs()
+	gConfigs.Worlds, err = configs.LoadWorlds(gConfigs.GameServerConfigs.Name, gConfigs.DBConfigs.Name)
+	if err != nil {
+		logger.Error(fmt.Errorf("invalid world list, not starting: %w", err))
+		os.Exit(1)
+	}
+	for _, world := range gConfigs.Worlds {
+		logger.Info(fmt.Sprintf("Additional world %d: %s %s:%d", world.ID, world.Name, world.IP, world.Port))
+	}
 
 	go startServer(&wg, gConfigs, grpc_login_server.Initialize(gConfigs))
 	go startServer(&wg, gConfigs, api.Initialize(gConfigs))

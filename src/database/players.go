@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,7 +11,17 @@ import (
 	"github.com/opentibiabr/login-server/src/serviceerrors"
 )
 
+// LoadPlayers loads the characters of the account in the main world.
 func LoadPlayers(db *sql.DB, acc *Account) ([]*login_proto_messages.Character, error) {
+	return loadWorldPlayers(context.Background(), db, acc, configs.World{ID: configs.MainWorldID})
+}
+
+// LoadWorldPlayers loads the characters of the account in an additional world, from the schema of that world.
+func LoadWorldPlayers(ctx context.Context, db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
+	return loadWorldPlayers(ctx, db, acc, world)
+}
+
+func loadWorldPlayers(ctx context.Context, db *sql.DB, acc *Account, world configs.World) ([]*login_proto_messages.Character, error) {
 	if db == nil {
 		return nil, serviceerrors.LoginService(
 			serviceerrors.CodeDatabaseUnavailable,
@@ -30,11 +41,11 @@ func LoadPlayers(db *sql.DB, acc *Account) ([]*login_proto_messages.Character, e
 
 	statement := fmt.Sprintf(
 		`SELECT id, name, level, sex, vocation, looktype, lookhead, lookbody, looklegs,
-			lookfeet, lookaddons, lastlogin from players where account_id = "%d"`,
-		acc.ID,
+			lookfeet, lookaddons, lastlogin from %s where account_id = "%d"`,
+		worldTable(world, "players"), acc.ID,
 	)
 
-	rows, err := db.Query(statement)
+	rows, err := db.QueryContext(ctx, statement)
 	if err != nil {
 		return nil, serviceerrors.LoginService(
 			serviceerrors.CodeCharacterListLoadFailed,
@@ -48,7 +59,7 @@ func LoadPlayers(db *sql.DB, acc *Account) ([]*login_proto_messages.Character, e
 	vocations := configs.GetServerVocations()
 	for rows.Next() {
 		player := login_proto_messages.Character{
-			WorldId: 0,
+			WorldId: world.ID,
 			Info:    &login_proto_messages.CharacterInfo{},
 			Outfit:  &login_proto_messages.CharacterOutfit{},
 		}

@@ -20,15 +20,23 @@ type World struct {
 
 const defaultAntiCheatProtection = false
 
-func LoadWorldsFromMessage(worldsMsg []*login_proto_messages.World) []World {
+// LoadWorldsFromMessage converts the gRPC worlds to the JSON ones. additional are the worlds of WORLDS_FILE.
+func LoadWorldsFromMessage(worldsMsg []*login_proto_messages.World, additional ...configs.World) []World {
 	var worlds []World
 
 	// The gRPC world message carries no PvP type: it comes from the configuration, like the other world defaults.
 	pvpType := configs.GetServerPvpType()
+	additionalPvpTypes := make(map[uint32]uint32, len(additional))
+	for _, world := range additional {
+		additionalPvpTypes[world.ID] = world.PvpType()
+	}
 	for _, worldMsg := range worldsMsg {
 		world := *FromProtoConvertor(worldMsg, &World{}).(*World)
 		world.AntiCheatProtection = defaultAntiCheatProtection
 		world.PvpType = pvpType
+		if additionalPvpType, found := additionalPvpTypes[worldMsg.GetId()]; found {
+			world.PvpType = additionalPvpType
+		}
 		worlds = append(worlds, world)
 	}
 
@@ -36,7 +44,17 @@ func LoadWorldsFromMessage(worldsMsg []*login_proto_messages.World) []World {
 }
 
 func BuildWorldsMessage(gameConfigs configs.GameServerConfigs) []*login_proto_messages.World {
-	return []*login_proto_messages.World{buildWorldMessage(gameConfigs, 0)}
+	return []*login_proto_messages.World{buildWorldMessage(gameConfigs, configs.MainWorldID)}
+}
+
+// BuildAdditionalWorldMessage describes a world of WORLDS_FILE.
+func BuildAdditionalWorldMessage(world configs.World) *login_proto_messages.World {
+	return buildWorldMessage(configs.GameServerConfigs{
+		IP:       world.IP,
+		Port:     world.Port,
+		Name:     world.Name,
+		Location: world.Location,
+	}, world.ID)
 }
 
 func buildWorldMessage(gameConfigs configs.GameServerConfigs, worldId uint32) *login_proto_messages.World {

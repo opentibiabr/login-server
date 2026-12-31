@@ -22,12 +22,18 @@ func IsLivestreamLogin(email string) bool {
 	return email == LivestreamSessionAccount
 }
 
+// LoadLivestreamCasters loads the active casters of the main world.
 func LoadLivestreamCasters(ctx context.Context, db *sql.DB) ([]*login_proto_messages.Character, error) {
-	const query = `
+	return LoadWorldLivestreamCasters(ctx, db, configs.World{ID: configs.MainWorldID})
+}
+
+// LoadWorldLivestreamCasters loads the active casters of a world, from the schema of that world.
+func LoadWorldLivestreamCasters(ctx context.Context, db *sql.DB, world configs.World) ([]*login_proto_messages.Character, error) {
+	query := `
 		SELECT p.name, p.level, p.sex, p.vocation, p.looktype, p.lookhead, p.lookbody,
 			p.looklegs, p.lookfeet, p.lookaddons, p.lastlogin
-		FROM players p
-		INNER JOIN active_livestream_casters lc ON p.id = lc.caster_id
+		FROM ` + worldTable(world, "players") + ` p
+		INNER JOIN ` + worldTable(world, "active_livestream_casters") + ` lc ON p.id = lc.caster_id
 		WHERE lc.livestream_status >= ?
 		ORDER BY lc.livestream_viewers DESC, p.name ASC`
 
@@ -44,7 +50,7 @@ func LoadLivestreamCasters(ctx context.Context, db *sql.DB) ([]*login_proto_mess
 	casters := make([]*login_proto_messages.Character, 0)
 	for rows.Next() {
 		caster := login_proto_messages.Character{
-			WorldId: 0,
+			WorldId: world.ID,
 			Info:    &login_proto_messages.CharacterInfo{},
 			Outfit:  &login_proto_messages.CharacterOutfit{},
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/opentibiabr/login-server/src/api/limiter"
 	"github.com/opentibiabr/login-server/src/api/models"
+	"github.com/opentibiabr/login-server/src/configs"
 	"github.com/opentibiabr/login-server/src/database"
 	"github.com/opentibiabr/login-server/src/grpc/login_proto_messages"
 	"github.com/opentibiabr/login-server/src/logger"
@@ -136,7 +137,7 @@ func (_api *Api) login(c *gin.Context) {
 			return
 		}
 
-		response := buildPayloadFromMessage(res, payload)
+		response := buildPayloadFromMessage(res, payload, _api.worlds...)
 		if !secureLoginRequest {
 			response.TrustedDeviceToken = ""
 			response.TrustedDeviceExpiresAt = 0
@@ -176,12 +177,12 @@ func (api *Api) isSecureLoginRequest(c *gin.Context) bool {
 	return strings.EqualFold(forwardedProto, "https")
 }
 
-func buildPayloadFromMessage(msg *login_proto_messages.LoginResponse, request models.RequestPayload) models.ResponsePayload {
+func buildPayloadFromMessage(msg *login_proto_messages.LoginResponse, request models.RequestPayload, worlds ...configs.World) models.ResponsePayload {
 	return models.ResponsePayload{
 		DeviceCookie: request.DeviceCookie,
 		LoginEmail:   request.Email,
 		PlayData: models.PlayData{
-			Worlds:     models.LoadWorldsFromMessage(msg.PlayData.Worlds),
+			Worlds:     models.LoadWorldsFromMessage(msg.PlayData.Worlds, worlds...),
 			Characters: models.LoadCharactersFromMessage(msg.PlayData.Characters),
 		},
 		Session:                models.LoadSessionFromMessage(msg.GetSession()),
